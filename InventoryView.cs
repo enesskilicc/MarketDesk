@@ -14,7 +14,7 @@ internal sealed class InventoryView : View
     private readonly Segmented filter = new("Tümü", "Azalan", "Tükenen") { Dock = DockStyle.Left };
     private readonly SmoothGrid grid = new() { Name = "inventory-grid" };
     private readonly CardHeader header = new("Ürün listesi");
-    private readonly RoundButton receive, count, edit, remove, create, excel;
+    private readonly RoundButton receive, count, edit, remove, create, excel, order;
 
     public InventoryView(MainWindow shell) : base(shell)
     {
@@ -22,6 +22,8 @@ internal sealed class InventoryView : View
         create.Click += (_, _) => Shell.Run(() => Edit(null));
         excel = new RoundButton("Excel'den yükle", Tone.Outline, Glyphs.Upload) { Name = "inventory-excel", Focusable = false, Margin = new(0, 0, S(10), 0) };
         excel.Click += (_, _) => Shell.Run(Import);
+        order = new RoundButton("Sipariş listesi", Tone.Outline, Glyphs.List) { Name = "inventory-order", Focusable = false, Margin = new(0, 0, S(10), 0) };
+        order.Click += (_, _) => Shell.Run(OrderList);
 
         var tiles = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(112), ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
         for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new(SizeType.Percent, 25));
@@ -53,6 +55,7 @@ internal sealed class InventoryView : View
 
         grid.Add("Ürün", 200);
         grid.Add("Barkod", 120);
+        grid.Add("Alış", 0, 120, DataGridViewContentAlignment.MiddleRight);
         grid.Add("Satış fiyatı", 0, 140, DataGridViewContentAlignment.MiddleRight);
         grid.Add("Stok", 0, 140, DataGridViewContentAlignment.MiddleRight);
         grid.Add("Stok değeri", 0, 150, DataGridViewContentAlignment.MiddleRight);
@@ -71,7 +74,7 @@ internal sealed class InventoryView : View
 
     public override string Heading => "Ürünler ve Stok";
     public override string Subheading => "Ürün ekleyin, gelen malı stoğa işleyin, raf sayımlarını kaydedin.";
-    public override Control[] Actions => [excel, create];
+    public override Control[] Actions => [order, excel, create];
     public IReadOnlyList<Product> Shown => shown;
     public int FilterIndex { get => filter.Selected; set => filter.Selected = value; }
 
@@ -158,6 +161,26 @@ internal sealed class InventoryView : View
         Shell.Notify(parts.Count > 0 ? string.Join(", ", parts) + "." : "Değişiklik yapılmadı.");
     }
 
+    private void OrderList()
+    {
+        var now = Now;
+        var stats = Market.ProductStats(Market.Utc(now.Date.AddDays(-29)), Market.Utc(now.Date.AddDays(1)));
+        var plan = OrderPlan.Build(stats);
+        if (plan.Count == 0)
+        {
+            Shell.Notify("Şu an sipariş verilmesi gereken ürün görünmüyor.");
+            return;
+        }
+        using var dialog = new SaveFileDialog
+        {
+            Filter = "Excel çalışma kitabı (*.xlsx)|*.xlsx", FileName = $"MarketDesk-siparis-{now:yyyy-MM-dd}.xlsx",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dialog.ShowDialog(Shell) != DialogResult.OK) return;
+        OrderPlan.Write(dialog.FileName, plan);
+        Shell.Notify($"{Theme.Count(plan.Count)} ürünlük sipariş listesi kaydedildi: {Path.GetFileName(dialog.FileName)}");
+    }
+
     private void Stock(bool isCount)
     {
         if (Pick() is not { } product) return;
@@ -210,9 +233,12 @@ internal sealed class InventoryView : View
                 Write(g, product.Barcode.Length > 0 ? product.Barcode : "—", Num(10), product.Barcode.Length > 0 ? Theme.Text : Subtle, content);
                 return true;
             case 2:
-                Write(g, Money(product.Price), Num(10.5f), Ink, content, right);
+                Write(g, product.Cost is { } cost ? Money(cost) : "—", Num(10), product.Cost is null ? Subtle : Theme.Text, content, right);
                 return true;
             case 3:
+                Write(g, Money(product.Price), Num(10.5f), Ink, content, right);
+                return true;
+            case 4:
                 Kit.StockPill(g, content, product.Stock);
                 return true;
             default:

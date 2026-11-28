@@ -117,7 +117,7 @@ internal sealed class TotalBar : Control
         g.Clear(BackColor);
         Kit.Zigzag(g, S(10), Width - S(10), S(2), Line);
         Write(g, "TOPLAM", Head(10.5f), Muted, new Rectangle(S(14), S(24), Width / 2, S(22)));
-        Write(g, detail, Body(9.5f), Muted, new Rectangle(S(14), S(48), Width / 2, S(20)));
+        Write(g, detail, Body(9.5f), Muted, new Rectangle(S(14), S(48), Width * 3 / 5, S(20)));
         Write(g, Money(amount), Head(27), Ink, new Rectangle(Width / 3, S(8), Width * 2 / 3 - S(14), Height - S(8)),
               TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
     }

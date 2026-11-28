@@ -5,60 +5,79 @@ using Npgsql;
 
 namespace MarketDesk;
 
-internal record Product(int Id, string Name, string Barcode, decimal Price, int Stock);
+internal record Product(int Id, string Name, string Barcode, decimal Price, int Stock, decimal? Cost = null);
 
 internal record CartLine(Product Product, int Quantity)
 {
     public decimal Amount => Product.Price * Quantity;
 }
 
-internal record Sale(long Id, DateTime Time, string Payment, decimal Total, bool Cancelled);
+internal record Sale(long Id, DateTime Time, string Payment, decimal Total, bool Cancelled, string Customer = "", decimal Discount = 0);
 
 internal record SaleLine(string Name, decimal Price, int Quantity)
 {
     public decimal Amount => Price * Quantity;
 }
 
-internal record SaleDetail(Sale Sale, decimal? Received, List<SaleLine> Lines);
+internal record SaleDetail(Sale Sale, decimal? Received, List<SaleLine> Lines)
+{
+    public decimal Subtotal => Lines.Sum(line => line.Amount);
+}
 
 internal record SoldItem(string Name, long Quantity, decimal Revenue);
 
-internal record Report(List<Sale> Sales, List<SoldItem> Items)
+internal record Report(List<Sale> Sales, List<SoldItem> Items, decimal LineProfit = 0, decimal Covered = 0)
 {
     public IEnumerable<Sale> Completed => Sales.Where(sale => !sale.Cancelled);
     public decimal Total => Completed.Sum(sale => sale.Total);
     public decimal Cash => Completed.Where(sale => sale.Payment == Market.Cash).Sum(sale => sale.Total);
     public decimal Card => Completed.Where(sale => sale.Payment == Market.Card).Sum(sale => sale.Total);
+    public decimal Credit => Completed.Where(sale => sale.Payment == Market.Credit).Sum(sale => sale.Total);
+    public decimal Discount => Completed.Sum(sale => sale.Discount);
     public int Count => Completed.Count();
     public int CancelledCount => Sales.Count(sale => sale.Cancelled);
     public decimal Average => Count == 0 ? 0 : decimal.Round(Total / Count, 2);
+    public bool HasProfit => Covered > 0;
+    public decimal Profit => LineProfit - Discount;
+    public double Coverage => Total + Discount <= 0 ? 0 : (double)(Covered / (Total + Discount));
 }
 
 internal enum ReportPeriod { Today, Yesterday, ThisWeek, ThisMonth, LastMonth }
 
-internal record ImportRow(int Line, string Name, string Barcode, decimal Price, int? Stock);
+internal record ImportRow(int Line, string Name, string Barcode, decimal Price, int? Stock, decimal? Cost = null);
 
 internal enum ImportAction { Add, Update, Same, Error }
 
 internal record ImportItem(int Line, string Name, string Barcode, decimal? Price, int? Stock, ImportAction Action, string Note, int ProductId = 0);
 
 internal record DayEnd(DateTime Day, DateTime ClosedAt, int Sales, int Cancelled, decimal Total, decimal Cash, decimal Card,
-                       int Items, DateTime? FirstSale, DateTime? LastSale)
+                       int Items, DateTime? FirstSale, DateTime? LastSale, decimal Credit = 0, decimal Collected = 0,
+                       decimal CollectedCash = 0, decimal Discount = 0, decimal? Profit = null)
 {
     public decimal Average => Sales == 0 ? 0 : decimal.Round(Total / Sales, 2);
+    public decimal Drawer => Cash + CollectedCash;
     public bool Late => TimeZoneInfo.ConvertTimeFromUtc(ClosedAt, Market.Zone) > Day.AddDays(1).AddMinutes(10);
 }
 
 internal record DayEndItem(string Name, int Quantity, decimal Revenue);
 
-internal record ProductStat(Product Product, long Quantity, decimal Revenue);
+internal record ProductStat(Product Product, long Quantity, decimal Revenue, decimal? Profit = null);
+
+internal record Customer(int Id, string Name, string Phone, decimal Balance, DateTime? Last);
+
+internal record CustomerEntry(long Id, DateTime At, string Kind, string Method, decimal Amount, long? SaleId, decimal Balance);
 
 internal sealed class Market(NpgsqlDataSource source)
 {
     public const string Cash = "Nakit";
     public const string Card = "Kart / POS";
+    public const string Credit = "Veresiye";
+    public const string Purchase = "Satış";
+    public const string Payment = "Tahsilat";
     public static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("Turkey Standard Time");
     private static readonly CultureInfo Turkish = CultureInfo.GetCultureInfo("tr-TR");
+    private const string Columns = "id,name,coalesce(barcode,''),price,stock,cost";
+    private const string AliasedColumns = "p.id,p.name,coalesce(p.barcode,''),p.price,p.stock,p.cost";
 
     private static NpgsqlCommand Command(NpgsqlConnection db, NpgsqlTransaction? tx, string sql, params object?[] values)
     {
@@ -76,6 +95,12 @@ internal sealed class Market(NpgsqlDataSource source)
                 price numeric(12,2) NOT NULL CHECK(price >= 0),
                 stock integer NOT NULL CHECK(stock >= 0));
             ALTER TABLE products ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
+            ALTER TABLE products ADD COLUMN IF NOT EXISTS cost numeric(12,2) CHECK(cost IS NULL OR cost >= 0);
+            CREATE TABLE IF NOT EXISTS customers (
+                id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                name text NOT NULL, phone text NOT NULL DEFAULT '',
+                active boolean NOT NULL DEFAULT true,
+                created_at timestamptz NOT NULL DEFAULT now());
             CREATE TABLE IF NOT EXISTS sales (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 sold_at timestamptz NOT NULL DEFAULT now(),
@@ -83,6 +108,16 @@ internal sealed class Market(NpgsqlDataSource source)
                 total numeric(18,2) NOT NULL CHECK(total >= 0));
             ALTER TABLE sales ADD COLUMN IF NOT EXISTS received numeric(18,2);
             ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_at timestamptz;
+            ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_id integer REFERENCES customers;
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'sales_payment_check'
+                               AND pg_get_constraintdef(oid) LIKE '%Veresiye%') THEN
+                    ALTER TABLE sales DROP CONSTRAINT IF EXISTS sales_payment_check;
+                    ALTER TABLE sales ADD CONSTRAINT sales_payment_check CHECK (payment IN ('Nakit', 'Kart / POS', 'Veresiye'));
+                END IF;
+            END $$;
             CREATE INDEX IF NOT EXISTS sales_sold_at ON sales(sold_at);
             CREATE TABLE IF NOT EXISTS sale_lines (
                 sale_id bigint NOT NULL REFERENCES sales,
@@ -90,7 +125,17 @@ internal sealed class Market(NpgsqlDataSource source)
                 name text NOT NULL, price numeric(12,2) NOT NULL,
                 quantity integer NOT NULL CHECK(quantity > 0),
                 PRIMARY KEY(sale_id, product_id));
+            ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS cost numeric(12,2);
             CREATE INDEX IF NOT EXISTS sale_lines_product ON sale_lines(product_id);
+            CREATE TABLE IF NOT EXISTS customer_entries (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                customer_id integer NOT NULL REFERENCES customers,
+                at timestamptz NOT NULL DEFAULT now(),
+                kind text NOT NULL CHECK(kind IN ('Satış', 'Tahsilat')),
+                method text NOT NULL DEFAULT '',
+                amount numeric(18,2) NOT NULL CHECK(amount > 0),
+                sale_id bigint REFERENCES sales);
+            CREATE INDEX IF NOT EXISTS customer_entries_customer ON customer_entries(customer_id, at);
             CREATE TABLE IF NOT EXISTS stock_counts (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 product_id integer NOT NULL REFERENCES products,
@@ -108,6 +153,11 @@ internal sealed class Market(NpgsqlDataSource source)
                 sales integer NOT NULL, cancelled integer NOT NULL,
                 total numeric(18,2) NOT NULL, cash numeric(18,2) NOT NULL, card numeric(18,2) NOT NULL,
                 items integer NOT NULL, first_sale timestamptz, last_sale timestamptz);
+            ALTER TABLE day_ends ADD COLUMN IF NOT EXISTS credit numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE day_ends ADD COLUMN IF NOT EXISTS collected numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE day_ends ADD COLUMN IF NOT EXISTS collected_cash numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE day_ends ADD COLUMN IF NOT EXISTS discount numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE day_ends ADD COLUMN IF NOT EXISTS profit numeric(18,2);
             CREATE TABLE IF NOT EXISTS day_end_items (
                 day date NOT NULL REFERENCES day_ends ON DELETE CASCADE,
                 product_id integer NOT NULL REFERENCES products,
@@ -128,6 +178,8 @@ internal sealed class Market(NpgsqlDataSource source)
             };
         return new string(chars);
     }
+
+    private static bool ValidMoney(decimal value) => value >= 0 && value <= 999999999.99m && decimal.Round(value, 2) == value;
 
     private const string PasswordKey = "password";
 
@@ -177,7 +229,8 @@ internal sealed class Market(NpgsqlDataSource source)
     }
 
     private static Product ReadProduct(NpgsqlDataReader row) =>
-        new(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetDecimal(3), row.GetInt32(4));
+        new(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetDecimal(3), row.GetInt32(4),
+            row.IsDBNull(5) ? null : row.GetDecimal(5));
 
     private static List<Product> ReadProducts(NpgsqlCommand cmd)
     {
@@ -189,7 +242,7 @@ internal sealed class Market(NpgsqlDataSource source)
 
     public List<Product> Products()
     {
-        using var cmd = source.CreateCommand("SELECT id,name,coalesce(barcode,''),price,stock FROM products WHERE active");
+        using var cmd = source.CreateCommand($"SELECT {Columns} FROM products WHERE active");
         var result = ReadProducts(cmd);
         result.Sort((a, b) =>
         {
@@ -202,8 +255,8 @@ internal sealed class Market(NpgsqlDataSource source)
     public List<Product> TopSellers(DateTime sinceUtc, int limit)
     {
         using var db = source.OpenConnection();
-        using var cmd = Command(db, null, """
-            SELECT p.id,p.name,coalesce(p.barcode,''),p.price,p.stock
+        using var cmd = Command(db, null, $"""
+            SELECT {AliasedColumns}
             FROM sale_lines l JOIN sales s ON s.id=l.sale_id JOIN products p ON p.id=l.product_id
             WHERE s.sold_at>=@p0 AND s.cancelled_at IS NULL AND p.active
             GROUP BY p.id ORDER BY sum(l.quantity) DESC, p.name, p.id LIMIT @p1
@@ -211,22 +264,22 @@ internal sealed class Market(NpgsqlDataSource source)
         return ReadProducts(cmd);
     }
 
-    public int Save(int? id, string name, string barcode, decimal price, int initialStock)
+    public int Save(int? id, string name, string barcode, decimal price, int initialStock, decimal? cost = null)
     {
         name = name.Trim();
         barcode = barcode.Trim();
         if (name.Length == 0) throw new ArgumentException("Ürün adını yazın.");
         if (name.Length > 150) throw new ArgumentException("Ürün adı en fazla 150 karakter olabilir.");
         if (barcode.Length > 64) throw new ArgumentException("Barkod en fazla 64 karakter olabilir.");
-        if (price < 0 || price > 999999999.99m || decimal.Round(price, 2) != price)
-            throw new ArgumentException("Geçerli bir satış fiyatı girin.");
+        if (!ValidMoney(price)) throw new ArgumentException("Geçerli bir satış fiyatı girin.");
+        if (cost is { } buy && !ValidMoney(buy)) throw new ArgumentException("Geçerli bir alış fiyatı girin.");
         if (initialStock < 0) throw new ArgumentException("Stok adedi sıfır veya daha büyük olmalı.");
         using var db = source.OpenConnection();
         using var cmd = id is null
-            ? Command(db, null, "INSERT INTO products(name,barcode,price,stock) VALUES(@p0,nullif(@p1,''),@p2,@p3) RETURNING id",
-                      name, barcode, price, initialStock)
-            : Command(db, null, "UPDATE products SET name=@p0,barcode=nullif(@p1,''),price=@p2 WHERE id=@p3 AND active RETURNING id",
-                      name, barcode, price, id.Value);
+            ? Command(db, null, "INSERT INTO products(name,barcode,price,stock,cost) VALUES(@p0,nullif(@p1,''),@p2,@p3,@p4) RETURNING id",
+                      name, barcode, price, initialStock, cost)
+            : Command(db, null, "UPDATE products SET name=@p0,barcode=nullif(@p1,''),price=@p2,cost=@p4 WHERE id=@p3 AND active RETURNING id",
+                      name, barcode, price, id.Value, cost);
         try { return (int)(cmd.ExecuteScalar() ?? throw new InvalidOperationException("Ürün bulunamadı.")); }
         catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
         { throw new InvalidOperationException("Bu barkod başka bir üründe kayıtlı.", error); }
@@ -241,8 +294,7 @@ internal sealed class Market(NpgsqlDataSource source)
 
     private static Product LockProduct(NpgsqlConnection db, NpgsqlTransaction tx, int id)
     {
-        using var cmd = Command(db, tx,
-            "SELECT id,name,coalesce(barcode,''),price,stock FROM products WHERE id=@p0 AND active FOR UPDATE", id);
+        using var cmd = Command(db, tx, $"SELECT {Columns} FROM products WHERE id=@p0 AND active FOR UPDATE", id);
         using var row = cmd.ExecuteReader();
         return row.Read() ? ReadProduct(row) : throw new InvalidOperationException("Ürün bulunamadı.");
     }
@@ -276,15 +328,23 @@ internal sealed class Market(NpgsqlDataSource source)
         return product.Stock + quantity;
     }
 
-    public long Sell(IReadOnlyCollection<CartLine> cart, string payment, decimal? received = null)
+    public long Sell(IReadOnlyCollection<CartLine> cart, string payment, decimal? received = null, decimal discount = 0, int? customer = null)
     {
-        if (cart.Count == 0 || payment is not (Cash or Card))
+        if (cart.Count == 0 || payment is not (Cash or Card or Credit))
             throw new ArgumentException("Sepete ürün ekleyin ve ödeme türü seçin.");
         if (cart.Select(line => line.Product.Id).Distinct().Count() != cart.Count)
             throw new ArgumentException("Sepette aynı ürün birden fazla satırda olamaz.");
+        if (payment == Credit && customer is null) throw new ArgumentException("Veresiye için müşteri seçin.");
+        if (!ValidMoney(discount)) throw new ArgumentException("İndirim tutarı geçersiz.");
         if (payment != Cash) received = null;
+        if (payment != Credit) customer = null;
         using var db = source.OpenConnection();
         using var tx = db.BeginTransaction();
+        if (customer is { } holder)
+        {
+            using var check = Command(db, tx, "SELECT count(*) FROM customers WHERE id=@p0 AND active", holder);
+            if ((long)check.ExecuteScalar()! == 0) throw new InvalidOperationException("Müşteri bulunamadı.");
+        }
         List<CartLine> confirmed = [];
         foreach (var line in cart.OrderBy(line => line.Product.Id))
         {
@@ -295,20 +355,30 @@ internal sealed class Market(NpgsqlDataSource source)
                 throw new InvalidOperationException($"{current.Name} fiyatı değişti. Ürünü sepetten çıkarıp yeniden ekleyin.");
             confirmed.Add(new(current, line.Quantity));
         }
-        decimal total = confirmed.Sum(line => line.Amount);
+        decimal subtotal = confirmed.Sum(line => line.Amount);
+        if (discount > subtotal) throw new InvalidOperationException("İndirim sepet tutarından büyük olamaz.");
+        decimal total = subtotal - discount;
         if (received is { } cash && cash < total)
             throw new InvalidOperationException("Alınan tutar sepet toplamından az.");
-        using var sale = Command(db, tx, "INSERT INTO sales(payment,total,received) VALUES(@p0,@p1,@p2) RETURNING id",
-                                 payment, total, received);
+        using var sale = Command(db, tx,
+            "INSERT INTO sales(payment,total,received,discount,customer_id) VALUES(@p0,@p1,@p2,@p3,@p4) RETURNING id",
+            payment, total, received, discount, customer);
         long id = (long)sale.ExecuteScalar()!;
         foreach (var line in confirmed)
         {
-            using var insert = Command(db, tx, "INSERT INTO sale_lines(sale_id,product_id,name,price,quantity) VALUES(@p0,@p1,@p2,@p3,@p4)",
-                id, line.Product.Id, line.Product.Name, line.Product.Price, line.Quantity);
+            using var insert = Command(db, tx,
+                "INSERT INTO sale_lines(sale_id,product_id,name,price,quantity,cost) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                id, line.Product.Id, line.Product.Name, line.Product.Price, line.Quantity, line.Product.Cost);
             insert.ExecuteNonQuery();
             using var stock = Command(db, tx, "UPDATE products SET stock=stock-@p0 WHERE id=@p1",
                 line.Quantity, line.Product.Id);
             stock.ExecuteNonQuery();
+        }
+        if (customer is { } debtor && total > 0)
+        {
+            using var entry = Command(db, tx,
+                "INSERT INTO customer_entries(customer_id,kind,amount,sale_id) VALUES(@p0,@p1,@p2,@p3)", debtor, Purchase, total, id);
+            entry.ExecuteNonQuery();
         }
         tx.Commit();
         return id;
@@ -333,10 +403,17 @@ internal sealed class Market(NpgsqlDataSource source)
             WHERE l.sale_id=@p0 AND p.id=l.product_id
             """, saleId))
             restore.ExecuteNonQuery();
+        using (var debt = Command(db, tx, "DELETE FROM customer_entries WHERE sale_id=@p0", saleId))
+            debt.ExecuteNonQuery();
         using (var mark = Command(db, tx, "UPDATE sales SET cancelled_at=now() WHERE id=@p0", saleId))
             mark.ExecuteNonQuery();
         tx.Commit();
     }
+
+    private const string SaleColumns = "s.id,s.sold_at,s.payment,s.total,s.cancelled_at IS NOT NULL,coalesce(c.name,''),s.discount";
+
+    private static Sale ReadSale(NpgsqlDataReader row) =>
+        new(row.GetInt64(0), row.GetDateTime(1), row.GetString(2), row.GetDecimal(3), row.GetBoolean(4), row.GetString(5), row.GetDecimal(6));
 
     public SaleDetail Detail(long saleId)
     {
@@ -344,12 +421,12 @@ internal sealed class Market(NpgsqlDataSource source)
         Sale sale;
         decimal? received;
         using (var cmd = Command(db, null,
-                   "SELECT id,sold_at,payment,total,cancelled_at IS NOT NULL,received FROM sales WHERE id=@p0", saleId))
+                   $"SELECT {SaleColumns},s.received FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE s.id=@p0", saleId))
         using (var row = cmd.ExecuteReader())
         {
             if (!row.Read()) throw new InvalidOperationException("Satış bulunamadı.");
-            sale = new(row.GetInt64(0), row.GetDateTime(1), row.GetString(2), row.GetDecimal(3), row.GetBoolean(4));
-            received = row.IsDBNull(5) ? null : row.GetDecimal(5);
+            sale = ReadSale(row);
+            received = row.IsDBNull(7) ? null : row.GetDecimal(7);
         }
         List<SaleLine> lines = [];
         using (var cmd = Command(db, null, "SELECT name,price,quantity FROM sale_lines WHERE sale_id=@p0 ORDER BY name", saleId))
@@ -400,13 +477,12 @@ internal sealed class Market(NpgsqlDataSource source)
         using var tx = db.BeginTransaction(IsolationLevel.RepeatableRead);
         List<Sale> sales = [];
         List<SoldItem> items = [];
-        using (var cmd = Command(db, tx, """
-            SELECT id,sold_at,payment,total,cancelled_at IS NOT NULL FROM sales WHERE sold_at>=@p0 AND sold_at<@p1
-            ORDER BY sold_at DESC,id DESC
+        using (var cmd = Command(db, tx, $"""
+            SELECT {SaleColumns} FROM sales s LEFT JOIN customers c ON c.id=s.customer_id
+            WHERE s.sold_at>=@p0 AND s.sold_at<@p1 ORDER BY s.sold_at DESC,s.id DESC
             """, start, end))
         using (var row = cmd.ExecuteReader())
-            while (row.Read())
-                sales.Add(new(row.GetInt64(0), row.GetDateTime(1), row.GetString(2), row.GetDecimal(3), row.GetBoolean(4)));
+            while (row.Read()) sales.Add(ReadSale(row));
         using (var cmd = Command(db, tx, """
             SELECT p.name,sum(l.quantity),sum(l.quantity*l.price)
             FROM sale_lines l JOIN sales s ON s.id=l.sale_id JOIN products p ON p.id=l.product_id
@@ -415,16 +491,29 @@ internal sealed class Market(NpgsqlDataSource source)
             """, start, end))
         using (var row = cmd.ExecuteReader())
             while (row.Read()) items.Add(new(row.GetString(0), row.GetInt64(1), row.GetDecimal(2)));
+        decimal profit, covered;
+        using (var cmd = Command(db, tx, """
+            SELECT coalesce(sum(l.quantity*(l.price-l.cost)),0), coalesce(sum(l.quantity*l.price),0)
+            FROM sale_lines l JOIN sales s ON s.id=l.sale_id
+            WHERE s.sold_at>=@p0 AND s.sold_at<@p1 AND s.cancelled_at IS NULL AND l.cost IS NOT NULL
+            """, start, end))
+        using (var row = cmd.ExecuteReader())
+        {
+            row.Read();
+            profit = row.GetDecimal(0);
+            covered = row.GetDecimal(1);
+        }
         tx.Commit();
-        return new(sales, items);
+        return new(sales, items, profit, covered);
     }
 
     public List<ProductStat> ProductStats(DateTime start, DateTime end)
     {
         using var db = source.OpenConnection();
-        using var cmd = Command(db, null, """
-            SELECT p.id,p.name,coalesce(p.barcode,''),p.price,p.stock,
-                   coalesce(sum(x.quantity),0)::bigint, coalesce(sum(x.quantity*x.price),0)
+        using var cmd = Command(db, null, $"""
+            SELECT {AliasedColumns},
+                   coalesce(sum(x.quantity),0)::bigint, coalesce(sum(x.quantity*x.price),0),
+                   sum(x.quantity*(x.price-x.cost)) FILTER (WHERE x.cost IS NOT NULL)
             FROM products p
             LEFT JOIN (sale_lines x JOIN sales s ON s.id=x.sale_id AND s.sold_at>=@p0 AND s.sold_at<@p1 AND s.cancelled_at IS NULL)
                    ON x.product_id=p.id
@@ -432,8 +521,110 @@ internal sealed class Market(NpgsqlDataSource source)
             """, start, end);
         using var row = cmd.ExecuteReader();
         List<ProductStat> result = [];
-        while (row.Read()) result.Add(new(ReadProduct(row), row.GetInt64(5), row.GetDecimal(6)));
+        while (row.Read())
+            result.Add(new(ReadProduct(row), row.GetInt64(6), row.GetDecimal(7), row.IsDBNull(8) ? null : row.GetDecimal(8)));
         return result;
+    }
+
+    public List<Customer> Customers()
+    {
+        using var cmd = source.CreateCommand("""
+            SELECT c.id,c.name,c.phone,
+                   coalesce(sum(CASE WHEN e.kind='Satış' THEN e.amount ELSE -e.amount END),0), max(e.at)
+            FROM customers c LEFT JOIN customer_entries e ON e.customer_id=c.id
+            WHERE c.active GROUP BY c.id
+            """);
+        using var row = cmd.ExecuteReader();
+        List<Customer> result = [];
+        while (row.Read())
+            result.Add(new(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetDecimal(3), row.IsDBNull(4) ? null : row.GetDateTime(4)));
+        result.Sort((a, b) =>
+        {
+            int order = b.Balance.CompareTo(a.Balance);
+            return order != 0 ? order : Turkish.CompareInfo.Compare(a.Name, b.Name, CompareOptions.IgnoreCase);
+        });
+        return result;
+    }
+
+    public int SaveCustomer(int? id, string name, string phone)
+    {
+        name = name.Trim();
+        phone = phone.Trim();
+        if (name.Length == 0) throw new ArgumentException("Müşteri adını yazın.");
+        if (name.Length > 100) throw new ArgumentException("Müşteri adı en fazla 100 karakter olabilir.");
+        if (phone.Length > 30) throw new ArgumentException("Telefon en fazla 30 karakter olabilir.");
+        using var db = source.OpenConnection();
+        using var cmd = id is null
+            ? Command(db, null, "INSERT INTO customers(name,phone) VALUES(@p0,@p1) RETURNING id", name, phone)
+            : Command(db, null, "UPDATE customers SET name=@p0,phone=@p1 WHERE id=@p2 AND active RETURNING id", name, phone, id.Value);
+        return (int)(cmd.ExecuteScalar() ?? throw new InvalidOperationException("Müşteri bulunamadı."));
+    }
+
+    public decimal Balance(int customerId)
+    {
+        using var db = source.OpenConnection();
+        using var cmd = Command(db, null,
+            "SELECT coalesce(sum(CASE WHEN kind='Satış' THEN amount ELSE -amount END),0) FROM customer_entries WHERE customer_id=@p0", customerId);
+        return (decimal)cmd.ExecuteScalar()!;
+    }
+
+    public void ArchiveCustomer(int id)
+    {
+        if (Balance(id) != 0) throw new InvalidOperationException("Borcu olan müşteri silinemez. Önce tahsilat alın.");
+        using var db = source.OpenConnection();
+        using var cmd = Command(db, null, "UPDATE customers SET active=false WHERE id=@p0 AND active", id);
+        if (cmd.ExecuteNonQuery() == 0) throw new InvalidOperationException("Müşteri bulunamadı.");
+    }
+
+    public List<CustomerEntry> Entries(int customerId)
+    {
+        using var db = source.OpenConnection();
+        using var cmd = Command(db, null,
+            "SELECT id,at,kind,method,amount,sale_id FROM customer_entries WHERE customer_id=@p0 ORDER BY at,id", customerId);
+        using var row = cmd.ExecuteReader();
+        List<CustomerEntry> result = [];
+        decimal balance = 0;
+        while (row.Read())
+        {
+            string kind = row.GetString(2);
+            decimal amount = row.GetDecimal(4);
+            balance += kind == Purchase ? amount : -amount;
+            result.Add(new(row.GetInt64(0), row.GetDateTime(1), kind, row.GetString(3), amount, row.IsDBNull(5) ? null : row.GetInt64(5), balance));
+        }
+        result.Reverse();
+        return result;
+    }
+
+    public decimal Collect(int customerId, decimal amount, string method)
+    {
+        if (amount <= 0 || !ValidMoney(amount)) throw new ArgumentException("Geçerli bir tahsilat tutarı girin.");
+        if (method is not (Cash or Card)) throw new ArgumentException("Tahsilat için ödeme türü seçin.");
+        using var db = source.OpenConnection();
+        using var tx = db.BeginTransaction();
+        using (var guard = Command(db, tx, "SELECT id FROM customers WHERE id=@p0 AND active FOR UPDATE", customerId))
+            if (guard.ExecuteScalar() is null) throw new InvalidOperationException("Müşteri bulunamadı.");
+        decimal balance;
+        using (var sum = Command(db, tx,
+                   "SELECT coalesce(sum(CASE WHEN kind='Satış' THEN amount ELSE -amount END),0) FROM customer_entries WHERE customer_id=@p0", customerId))
+            balance = (decimal)sum.ExecuteScalar()!;
+        if (amount > balance) throw new InvalidOperationException($"Tahsilat borçtan fazla olamaz. Güncel borç: {balance.ToString("N2", Turkish)} ₺.");
+        using (var insert = Command(db, tx, "INSERT INTO customer_entries(customer_id,kind,method,amount) VALUES(@p0,@p1,@p2,@p3)",
+                   customerId, Payment, method, amount))
+            insert.ExecuteNonQuery();
+        tx.Commit();
+        return balance - amount;
+    }
+
+    public (decimal Total, decimal Cash) Collections(DateTime start, DateTime end)
+    {
+        using var db = source.OpenConnection();
+        using var cmd = Command(db, null, """
+            SELECT coalesce(sum(amount),0), coalesce(sum(amount) FILTER (WHERE method='Nakit'),0)
+            FROM customer_entries WHERE kind='Tahsilat' AND at>=@p0 AND at<@p1
+            """, start, end);
+        using var row = cmd.ExecuteReader();
+        row.Read();
+        return (row.GetDecimal(0), row.GetDecimal(1));
     }
 
     public static List<ImportItem> Plan(IReadOnlyList<ImportRow> rows, IReadOnlyList<Product> products, bool updateStock)
@@ -470,6 +661,7 @@ internal sealed class Market(NpgsqlDataSource source)
             if (row.Barcode.Length > 0 && row.Barcode != match.Barcode) changes.Add(match.Barcode.Length == 0 ? "barkod eklenir" : "barkod");
             if (match.Price != row.Price)
                 changes.Add($"fiyat {match.Price.ToString("N2", Turkish)} → {row.Price.ToString("N2", Turkish)}");
+            if (row.Cost is { } cost && cost != match.Cost) changes.Add("alış fiyatı");
             if (updateStock && row.Stock is { } stock && stock != match.Stock) changes.Add($"stok {match.Stock} → {stock}");
             plan.Add(changes.Count == 0
                 ? Item(ImportAction.Same, "Değişiklik yok", match.Id)
@@ -481,12 +673,13 @@ internal sealed class Market(NpgsqlDataSource source)
     public (int Added, int Updated) Import(IReadOnlyList<ImportRow> rows, bool updateStock)
     {
         foreach (var row in rows)
-            if (row.Name.Trim().Length is 0 or > 150 || row.Barcode.Length > 64 || row.Price < 0 || row.Price > 999999999.99m || row.Stock < 0)
+            if (row.Name.Trim().Length is 0 or > 150 || row.Barcode.Length > 64 || !ValidMoney(row.Price) || row.Stock < 0 ||
+                (row.Cost is { } cost && !ValidMoney(cost)))
                 throw new ArgumentException($"{row.Line}. satırdaki ürün bilgileri geçersiz.");
         using var db = source.OpenConnection();
         using var tx = db.BeginTransaction();
         List<Product> current;
-        using (var cmd = Command(db, tx, "SELECT id,name,coalesce(barcode,''),price,stock FROM products WHERE active FOR UPDATE"))
+        using (var cmd = Command(db, tx, $"SELECT {Columns} FROM products WHERE active FOR UPDATE"))
             current = ReadProducts(cmd);
         var plan = Plan(rows, current, updateStock);
         var byId = current.ToDictionary(p => p.Id);
@@ -499,17 +692,18 @@ internal sealed class Market(NpgsqlDataSource source)
                 var item = plan[i];
                 if (item.Action == ImportAction.Add)
                 {
-                    using var insert = Command(db, tx, "INSERT INTO products(name,barcode,price,stock) VALUES(@p0,nullif(@p1,''),@p2,@p3)",
-                                               row.Name.Trim(), row.Barcode, row.Price, row.Stock ?? 0);
+                    using var insert = Command(db, tx, "INSERT INTO products(name,barcode,price,stock,cost) VALUES(@p0,nullif(@p1,''),@p2,@p3,@p4)",
+                                               row.Name.Trim(), row.Barcode, row.Price, row.Stock ?? 0, row.Cost);
                     insert.ExecuteNonQuery();
                     added++;
                 }
                 else if (item.Action == ImportAction.Update)
                 {
                     var match = byId[item.ProductId];
-                    using var update = Command(db, tx,
-                        "UPDATE products SET name=@p0, barcode=CASE WHEN @p1='' THEN barcode ELSE @p1 END, price=@p2 WHERE id=@p3",
-                        row.Name.Trim(), row.Barcode, row.Price, match.Id);
+                    using var update = Command(db, tx, """
+                        UPDATE products SET name=@p0, barcode=CASE WHEN @p1='' THEN barcode ELSE @p1 END, price=@p2,
+                               cost=coalesce(@p4, cost) WHERE id=@p3
+                        """, row.Name.Trim(), row.Barcode, row.Price, match.Id, row.Cost);
                     update.ExecuteNonQuery();
                     if (updateStock && row.Stock is { } stock && stock != match.Stock)
                     {
@@ -553,7 +747,8 @@ internal sealed class Market(NpgsqlDataSource source)
             var (from, to) = (Utc(day), Utc(day.AddDays(1)));
             var date = DateOnly.FromDateTime(day);
             using (var summary = Command(db, tx, """
-                INSERT INTO day_ends(day,sales,cancelled,total,cash,card,items,first_sale,last_sale)
+                INSERT INTO day_ends(day,sales,cancelled,total,cash,card,items,first_sale,last_sale,
+                                     credit,collected,collected_cash,discount,profit)
                 SELECT @p0,
                        count(*) FILTER (WHERE cancelled_at IS NULL),
                        count(*) FILTER (WHERE cancelled_at IS NOT NULL),
@@ -563,7 +758,14 @@ internal sealed class Market(NpgsqlDataSource source)
                        coalesce((SELECT sum(l.quantity) FROM sale_lines l JOIN sales x ON x.id=l.sale_id
                                  WHERE x.sold_at>=@p1 AND x.sold_at<@p2 AND x.cancelled_at IS NULL),0),
                        min(sold_at) FILTER (WHERE cancelled_at IS NULL),
-                       max(sold_at) FILTER (WHERE cancelled_at IS NULL)
+                       max(sold_at) FILTER (WHERE cancelled_at IS NULL),
+                       coalesce(sum(total) FILTER (WHERE cancelled_at IS NULL AND payment='Veresiye'),0),
+                       coalesce((SELECT sum(amount) FROM customer_entries WHERE kind='Tahsilat' AND at>=@p1 AND at<@p2),0),
+                       coalesce((SELECT sum(amount) FROM customer_entries WHERE kind='Tahsilat' AND method='Nakit' AND at>=@p1 AND at<@p2),0),
+                       coalesce(sum(discount) FILTER (WHERE cancelled_at IS NULL),0),
+                       (SELECT sum(l.quantity*(l.price-l.cost)) FROM sale_lines l JOIN sales x ON x.id=l.sale_id
+                        WHERE x.sold_at>=@p1 AND x.sold_at<@p2 AND x.cancelled_at IS NULL AND l.cost IS NOT NULL)
+                         - coalesce(sum(discount) FILTER (WHERE cancelled_at IS NULL),0)
                 FROM sales WHERE sold_at>=@p1 AND sold_at<@p2
                 ON CONFLICT(day) DO NOTHING
                 """, date, from, to))
@@ -585,14 +787,18 @@ internal sealed class Market(NpgsqlDataSource source)
     public List<DayEnd> DayEnds()
     {
         using var cmd = source.CreateCommand("""
-            SELECT day,closed_at,sales,cancelled,total,cash,card,items,first_sale,last_sale FROM day_ends ORDER BY day DESC
+            SELECT day,closed_at,sales,cancelled,total,cash,card,items,first_sale,last_sale,
+                   credit,collected,collected_cash,discount,profit
+            FROM day_ends ORDER BY day DESC
             """);
         using var row = cmd.ExecuteReader();
         List<DayEnd> result = [];
         while (row.Read())
             result.Add(new(row.GetDateTime(0), row.GetDateTime(1), row.GetInt32(2), row.GetInt32(3), row.GetDecimal(4),
                            row.GetDecimal(5), row.GetDecimal(6), row.GetInt32(7),
-                           row.IsDBNull(8) ? null : row.GetDateTime(8), row.IsDBNull(9) ? null : row.GetDateTime(9)));
+                           row.IsDBNull(8) ? null : row.GetDateTime(8), row.IsDBNull(9) ? null : row.GetDateTime(9),
+                           row.GetDecimal(10), row.GetDecimal(11), row.GetDecimal(12), row.GetDecimal(13),
+                           row.IsDBNull(14) ? null : row.GetDecimal(14)));
         return result;
     }
 

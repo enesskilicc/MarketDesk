@@ -84,6 +84,49 @@ internal static class IntegrationTest
         Check(Csv.Items([new SoldItem("A;B", 2, 3.5m)]).Contains("1;\"A;B\";2;3,50"), "CSV escaping");
         Check(Kit.Rank(new Product(1, "Süt 1 L", "", 1, 1), "sut") == 1, "Search ignores Turkish accents");
 
+        int cocoa = market.Save(null, "Kakao 250 g", "869777", 80m, 50, 50m);
+        Check(ProductById(cocoa).Cost == 50m, "Cost price saved");
+        ExpectFailure(() => market.Save(null, "Hatalı", "", 10m, 1, 1.234m), "invalid cost price");
+        long discounted = market.Sell([new(ProductById(cocoa), 2)], Market.Cash, 200m, 15m);
+        var discountedDetail = market.Detail(discounted);
+        Check(discountedDetail.Sale.Total == 145m && discountedDetail.Sale.Discount == 15m && discountedDetail.Subtotal == 160m, "Discounted sale");
+        ExpectFailure(() => market.Sell([new(ProductById(cocoa), 1)], Market.Cash, null, 81m), "discount above subtotal");
+        ExpectFailure(() => market.Sell([new(ProductById(cocoa), 1)], Market.Credit), "credit sale needs a customer");
+        int ali = market.SaveCustomer(null, "Ali Veli", "0555 000 00 00");
+        int ayse = market.SaveCustomer(null, "Ayşe Kaya", "");
+        ExpectFailure(() => market.SaveCustomer(null, " ", ""), "empty customer name");
+        long credit1 = market.Sell([new(ProductById(cocoa), 3)], Market.Credit, 500m, 0, ali);
+        Check(market.Balance(ali) == 240m && market.Detail(credit1).Received is null && market.Detail(credit1).Sale.Customer == "Ali Veli",
+              "Credit sale adds debt");
+        long credit2 = market.Sell([new(ProductById(cocoa), 1)], Market.Credit, null, 0, ali);
+        Check(market.Balance(ali) == 320m, "Second credit sale");
+        market.Cancel(credit2);
+        Check(market.Balance(ali) == 240m && ProductById(cocoa).Stock == 45, "Cancelled credit sale removes debt and restores stock");
+        ExpectFailure(() => market.Collect(ali, 241m, Market.Cash), "collection above balance");
+        ExpectFailure(() => market.Collect(ali, 10m, Market.Credit), "collection needs cash or card");
+        Check(market.Collect(ali, 100m, Market.Cash) == 140m && market.Collect(ali, 40m, Market.Card) == 100m, "Collections reduce debt");
+        var ledger = market.Entries(ali);
+        Check(ledger.Count == 3 && ledger[0].Balance == 100m && ledger[^1].Kind == Market.Purchase && ledger[^1].Balance == 240m, "Ledger running balance");
+        ExpectFailure(() => market.ArchiveCustomer(ali), "customer with debt cannot be removed");
+        market.ArchiveCustomer(ayse);
+        var customers = market.Customers();
+        Check(customers.Count == 1 && customers[0].Name == "Ali Veli" && customers[0].Balance == 100m, "Customer list with balances");
+        Check(market.Collections(start, end) == (140m, 100m), "Collections summary");
+        var withCredit = market.Reports(start, end);
+        Check(withCredit.Credit == 240m && withCredit.Discount == 15m, "Report credit and discount");
+        Check(withCredit.HasProfit && withCredit.Profit == 60m + 90m - 15m, "Report profit uses cost snapshot and discount");
+        var orderPlan = OrderPlan.Build(
+        [
+            new(new Product(1, "A", "", 1, 0), 0, 0), new(new Product(2, "B", "", 1, 3), 30, 30),
+            new(new Product(3, "C", "", 1, 100), 30, 30), new(new Product(4, "D", "", 1, 20), 120, 120)
+        ]);
+        Check(orderPlan.Select(line => (line.Product.Name, line.Suggested)).SequenceEqual([("A", 10), ("B", 11), ("D", 36)]), "Order suggestions");
+        using (var bitmap = Receipts.Render(Receipts.Sale(discountedDetail)))
+        {
+            Check(bitmap.Width > 500 && bitmap.Height > 400, "Receipt renders");
+            if (Environment.GetEnvironmentVariable("MARKETDESK_TEST_RECEIPT_PNG") is { Length: > 0 } png) bitmap.Save(png);
+        }
+
         Check(!market.HasPassword(), "No password before setup");
         ExpectFailure(() => market.SetPassword("12"), "short password");
         market.SetPassword("1234");
@@ -104,8 +147,22 @@ internal static class IntegrationTest
         var todayReport = market.Reports(todayStart, todayFinish);
         Check(todayEnd.Total == todayReport.Total && todayEnd.Sales == todayReport.Count &&
               todayEnd.Cancelled == todayReport.CancelledCount && todayEnd.Cash == todayReport.Cash, "Day end totals");
+        Check(todayEnd.Credit == todayReport.Credit && todayEnd.Discount == todayReport.Discount && todayEnd.Collected == 140m &&
+              todayEnd.CollectedCash == 100m && todayEnd.Drawer == todayReport.Cash + 100m && todayEnd.Profit == todayReport.Profit,
+              "Day end credit, collections, drawer and profit");
+        Check(Receipts.DayEnd(todayEnd, market.DayEndItems(now.Date)).Any(row => row.Left == "Kasadaki nakit" && row.Right == Theme.Money(todayEnd.Drawer)),
+              "Day end receipt");
+        if (Environment.GetEnvironmentVariable("MARKETDESK_TEST_PRINT_PDF") is { Length: > 0 } pdf &&
+            System.Drawing.Printing.PrinterSettings.InstalledPrinters.Cast<string>().Contains("Microsoft Print to PDF"))
+        {
+            Receipts.Print(null, "Gün sonu", Receipts.DayEnd(todayEnd, market.DayEndItems(now.Date)), new System.Drawing.Printing.PrinterSettings
+            {
+                PrinterName = "Microsoft Print to PDF", PrintToFile = true, PrintFileName = pdf
+            });
+            Check(File.Exists(pdf) && new FileInfo(pdf).Length > 1000, "Printed to PDF");
+        }
         Check(dayEnds.Single(day => day.Day == now.Date.AddDays(1)).Sales == 0, "Day without sales is recorded");
-        Check(market.DayEndItems(now.Date).Sum(item => item.Revenue) == todayEnd.Total, "Day end product lines");
+        Check(market.DayEndItems(now.Date).Sum(item => item.Revenue) == todayEnd.Total + todayEnd.Discount, "Day end product lines");
         Check(market.DayClosed(now.Date) && !market.DayClosed(now.Date.AddDays(5)), "Closed day lookup");
 
         var stats = market.ProductStats(start, end);
@@ -117,7 +174,7 @@ internal static class IntegrationTest
         window.Show();
         Application.DoEvents();
         Check(window.ClosedOnStart == 0, "Startup catch-up after manual close");
-        foreach (var name in new[] { "nav-sales", "nav-inventory", "nav-reports", "nav-dayends" })
+        foreach (var name in new[] { "nav-sales", "nav-inventory", "nav-customers", "nav-reports", "nav-dayends" })
         {
             var nav = Descendants(window).OfType<RoundButton>().Single(button => button.Name == name);
             nav.PerformClick();
@@ -126,7 +183,8 @@ internal static class IntegrationTest
         }
         Descendants(window).OfType<RoundButton>().Single(button => button.Name == "nav-stats").PerformClick();
         Application.DoEvents();
-        Check(window.Current == window.Stats && window.Stats.TopByQuantity.Count > 0 && window.Stats.Idle.Count > 0,
+        Check(window.Current == window.Stats && window.Stats.TopByQuantity.Count > 0 && window.Stats.Idle.Count > 0 &&
+              window.Stats.TopByProfit.Count == 1 && window.Stats.Payments.Count == 3,
               $"Statistics screen ({window.Stats.TopByQuantity.Count}/{window.Stats.Idle.Count}) {window.LastMessage}");
         Check(window.DayEnds.Days.Count == 2, "Day ends screen");
 
@@ -152,6 +210,20 @@ internal static class IntegrationTest
         Application.DoEvents();
         Check(sales.Notice.Visible && sales.Notice.Detail == "Para üstü: 11,50 ₺", "Change banner after cash sale");
         Check(market.Detail(id).Received == 100m, "UI checkout stores received cash");
+        sales.SearchText = "869777";
+        sales.Submit();
+        sales.SetDiscount(10m, true);
+        Check(sales.Discount == 8m && sales.Total == 72m, "Percent discount in cart");
+        sales.Hold();
+        Check(sales.Cart.Count == 0 && sales.HeldCount == 1 && sales.Discount == 0, "Hold cart");
+        sales.SearchText = "001234";
+        sales.Submit();
+        sales.Resume(0);
+        Check(sales.HeldCount == 1 && sales.Cart.Single().Product.Id == cocoa && sales.Discount == 8m, "Resume swaps the held cart");
+        long creditUi = sales.Complete(Market.Credit, null, ali, "Ali Veli");
+        Application.DoEvents();
+        Check(market.Balance(ali) == 172m && sales.Notice.Detail == "Güncel borç: 172,00 ₺" && sales.LastSale == creditUi &&
+              market.Detail(creditUi).Sale.Discount == 8m && sales.Discount == 0, "UI credit sale with discount");
 
         window.Navigate(window.Inventory);
         window.Inventory.FilterIndex = 1;
@@ -160,10 +232,10 @@ internal static class IntegrationTest
 
         window.Navigate(window.Reports);
         window.Reports.PeriodIndex = (int)ReportPeriod.ThisMonth;
-        Check(window.Reports.Current.Count == 2, "Report period switch");
+        Check(window.Reports.Current.Count == 5, "Report period switch");
         window.Reports.Tab = 1;
         Application.DoEvents();
-        Check(Descendants(window.Reports).OfType<SmoothGrid>().Single(grid => grid.Name == "report-history").RowCount == 3, "Sales history tab");
+        Check(Descendants(window.Reports).OfType<SmoothGrid>().Single(grid => grid.Name == "report-history").RowCount == 7, "Sales history tab");
 
         var folder = Path.Combine(Path.GetTempPath(), "marketdesk-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -230,7 +302,10 @@ internal static class IntegrationTest
                      new CashDialog(56m), new ConfirmDialog("Başlık", "Mesaj", "Tamam"),
                      new SaleDialog(market, market.Detail(id)), new ConnectionDialog("Host=localhost;Database=x;Username=y"),
                      new ImportDialog(market), new LoginDialog(market), new PasswordDialog(market, true), new PasswordDialog(market, false),
-                     new DayEndDialog(market, market.DayEnds().Single(day => day.Day == now.Date))
+                     new DayEndDialog(market, market.DayEnds().Single(day => day.Day == now.Date)),
+                     new DiscountDialog(160m, 0, false), new DiscountDialog(160m, 10m, true), new CustomerEditDialog(market, null),
+                     new CollectDialog(market, market.Customers()[0]), new CustomerDialog(market, market.Customers()[0]),
+                     new CustomerPickDialog(market, 50m)
                  })
         {
             dialog.Show(window);

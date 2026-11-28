@@ -20,6 +20,15 @@ internal sealed partial class SalesView : View
     private readonly RoundButton cash;
     private readonly RoundButton card;
     private readonly RoundButton clear;
+    private readonly RoundButton printLast;
+    private readonly RoundButton discountButton;
+    private readonly RoundButton holdButton;
+    private readonly RoundButton creditButton;
+    private readonly FlowLayoutPanel heldBar;
+    private readonly List<(DateTime At, List<CartLine> Lines, decimal Value, bool Percent)> held = [];
+    private decimal discountValue;
+    private bool discountPercent;
+    private long lastSale;
 
     [GeneratedRegex(@"^\s*(\d{1,4})\s*[*xX×]\s*(.*)$")]
     private static partial Regex Multiplier();
@@ -87,6 +96,34 @@ internal sealed partial class SalesView : View
         clear = new RoundButton("Temizle", Tone.Ghost, Glyphs.Delete) { Tall = S(34), Font = Semi(9.5f), GlyphSize = 9.5f, Focusable = false, Visible = false };
         clear.Click += (_, _) => Shell.Run(ClearCart);
         cartHeader.Controls.Add(clear);
+        printLast = new RoundButton("Son fişi yazdır", Tone.Ghost, Glyphs.Print)
+        {
+            Tall = S(34), Font = Semi(9.5f), GlyphSize = 9.5f, Focusable = false, Visible = false, Name = "print-last"
+        };
+        printLast.Click += (_, _) => Shell.Run(PrintLast);
+        cartHeader.Controls.Add(printLast);
+        heldBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = S(46), WrapContents = false, Visible = false, Padding = Pad(10, 4, 10, 6) };
+
+        RoundButton Extra(string text, string glyph, string name, string shortcut = "")
+        {
+            return new RoundButton(text, Tone.Outline, glyph, shortcut)
+            {
+                AutoSize = false, Dock = DockStyle.Fill, Tall = S(42), Font = Semi(9.5f), GlyphSize = 10,
+                Focusable = false, Margin = new(S(3), 0, S(3), 0), Name = name
+            };
+        }
+        discountButton = Extra("İndirim", Glyphs.Percent, "sale-discount");
+        holdButton = Extra("Beklet", Glyphs.Pause, "sale-hold");
+        creditButton = Extra("Veresiye", Glyphs.People, "pay-credit", "F4");
+        discountButton.Click += (_, _) => Shell.Run(AskDiscount);
+        holdButton.Click += (_, _) => Shell.Run(Hold);
+        creditButton.Click += (_, _) => Shell.Run(() => Pay(Market.Credit));
+        var extras = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = S(42), ColumnCount = 3, RowCount = 1, Padding = Pad(3, 0, 3, 0) };
+        for (int i = 0; i < 3; i++) extras.ColumnStyles.Add(new(SizeType.Percent, 33.33f));
+        extras.RowStyles.Add(new(SizeType.Percent, 100));
+        extras.Controls.Add(discountButton, 0, 0);
+        extras.Controls.Add(holdButton, 1, 0);
+        extras.Controls.Add(creditButton, 2, 0);
 
         cash = new RoundButton("Nakit", Tone.Success, Glyphs.Lira, "F2")
         {
@@ -108,7 +145,7 @@ internal sealed partial class SalesView : View
         pay.Controls.Add(card, 1, 0);
 
         var cartCard = new Card { Dock = DockStyle.Fill, Padding = Pad(10, 6, 10, 16) };
-        Kit.Compose(cartCard, cartHeader, pay, Ui.Gap(14, DockStyle.Bottom), totals, banner, lines);
+        Kit.Compose(cartCard, cartHeader, heldBar, pay, Ui.Gap(10, DockStyle.Bottom), extras, Ui.Gap(8, DockStyle.Bottom), totals, banner, lines);
 
         var right = new Panel { Dock = DockStyle.Right, Width = S(460) };
         right.Controls.Add(cartCard);
@@ -121,7 +158,19 @@ internal sealed partial class SalesView : View
     public IReadOnlyList<CartLine> Cart => cart;
     public Banner Notice => banner;
     public IReadOnlyList<Product> Shown => shown;
-    public decimal Total => cart.Sum(line => line.Amount);
+    public decimal Subtotal => cart.Sum(line => line.Amount);
+    public decimal Discount => cart.Count == 0 ? 0
+        : Math.Min(Subtotal, discountPercent ? decimal.Round(Subtotal * discountValue / 100, 2) : discountValue);
+    public decimal Total => Subtotal - Discount;
+    public int HeldCount => held.Count;
+    public long LastSale => lastSale;
+
+    public void SetDiscount(decimal value, bool percent)
+    {
+        discountValue = value;
+        discountPercent = percent;
+        RefreshCart(lines.Selected);
+    }
     public string SearchText { get => search.Value; set => search.Value = value; }
     public bool SearchSelected => search.Value.Length > 0 && search.Box.SelectionLength == search.Value.Length;
     public int QuickCount => quick.Visible ? quick.Count : 0;
@@ -299,6 +348,7 @@ internal sealed partial class SalesView : View
             if (Present(confirm) != DialogResult.OK) return;
         }
         cart.Clear();
+        discountValue = 0;
         RefreshCart();
         search.Box.Focus();
     }
@@ -307,11 +357,91 @@ internal sealed partial class SalesView : View
     {
         lines.Reload(cart.Count, select);
         int pieces = cart.Sum(line => line.Quantity);
+        decimal discount = Discount;
         cartHeader.Detail = cart.Count == 0 ? "" : $"{Theme.Count(cart.Count)} kalem";
-        totals.Set(Total, cart.Count == 0 ? "Sepet boş" : $"{Theme.Count(pieces)} adet ürün");
-        cash.Enabled = card.Enabled = cart.Count > 0;
+        totals.Set(Total, cart.Count == 0 ? "Sepet boş"
+            : discount > 0 ? $"{Theme.Count(pieces)} adet  ·  indirim −{Money(discount)}"
+            : $"{Theme.Count(pieces)} adet ürün");
+        cash.Enabled = card.Enabled = discountButton.Enabled = holdButton.Enabled = creditButton.Enabled = cart.Count > 0;
+        discountButton.Text = discount > 0 ? $"İndirim −{Money(discount).Replace(" ₺", "")}" : "İndirim";
+        discountButton.Tone = discount > 0 ? Tone.Accent : Tone.Outline;
         clear.Visible = cart.Count > 0;
+        printLast.Visible = cart.Count == 0 && lastSale > 0;
         cartHeader.PerformLayout();
+        RefreshHeld();
+    }
+
+    private void RefreshHeld()
+    {
+        heldBar.SuspendLayout();
+        foreach (Control control in heldBar.Controls.Cast<Control>().ToArray()) control.Dispose();
+        if (held.Count > 0)
+        {
+            var label = Ui.Label("BEKLEYEN", Head(8.5f), Muted);
+            label.Margin = new(S(4), S(9), S(10), 0);
+            heldBar.Controls.Add(label);
+            for (int i = 0; i < held.Count && i < 4; i++)
+            {
+                int index = i;
+                var entry = held[i];
+                decimal subtotal = entry.Lines.Sum(line => line.Amount);
+                decimal off = Math.Min(subtotal, entry.Percent ? decimal.Round(subtotal * entry.Value / 100, 2) : entry.Value);
+                var chip = new RoundButton($"{entry.At:HH:mm} · {Money(subtotal - off)}", Tone.Secondary, Glyphs.Pause)
+                {
+                    Tall = S(32), Font = Semi(9), GlyphSize = 8.5f, Margin = new(0, 0, S(6), 0), Focusable = false, Name = $"held-{i}"
+                };
+                chip.Click += (_, _) => Shell.Run(() => Resume(index));
+                heldBar.Controls.Add(chip);
+            }
+        }
+        heldBar.Visible = held.Count > 0;
+        heldBar.ResumeLayout();
+    }
+
+    public void Hold()
+    {
+        if (cart.Count == 0)
+        {
+            Shell.Notify("Bekletilecek ürün yok.", true);
+            return;
+        }
+        held.Add((Now, cart.ToList(), discountValue, discountPercent));
+        cart.Clear();
+        discountValue = 0;
+        banner.Visible = false;
+        RefreshCart();
+        Shell.Notify("Sepet bekletildi. Devam etmek için üstteki bekleyen sepete tıklayın.");
+        search.Box.Focus();
+    }
+
+    public void Resume(int index)
+    {
+        if (index < 0 || index >= held.Count) return;
+        var entry = held[index];
+        held.RemoveAt(index);
+        if (cart.Count > 0) held.Add((Now, cart.ToList(), discountValue, discountPercent));
+        cart.Clear();
+        cart.AddRange(entry.Lines);
+        discountValue = entry.Value;
+        discountPercent = entry.Percent;
+        banner.Visible = false;
+        RefreshCart(cart.Count - 1);
+        search.Box.Focus();
+    }
+
+    private void AskDiscount()
+    {
+        if (cart.Count == 0) return;
+        using var dialog = new DiscountDialog(Subtotal, discountValue, discountPercent);
+        if (Present(dialog) != DialogResult.OK) return;
+        SetDiscount(dialog.Value, dialog.Percent);
+        search.Box.Focus();
+    }
+
+    private void PrintLast()
+    {
+        if (lastSale == 0) return;
+        Receipts.Print(Shell, $"Fiş #{lastSale}", Receipts.Sale(Market.Detail(lastSale)));
     }
 
     private bool Reconcile()
@@ -349,11 +479,20 @@ internal sealed partial class SalesView : View
         if (!Reconcile()) return;
         decimal total = Total;
         decimal? received = null;
+        int? customer = null;
+        string customerName = "";
         if (payment == Market.Cash)
         {
             using var dialog = new CashDialog(total);
             if (Present(dialog) != DialogResult.OK) return;
             received = dialog.Received;
+        }
+        else if (payment == Market.Credit)
+        {
+            using var dialog = new CustomerPickDialog(Market, total);
+            if (Present(dialog) != DialogResult.OK) return;
+            customer = dialog.CustomerId;
+            customerName = dialog.CustomerName;
         }
         else
         {
@@ -361,19 +500,24 @@ internal sealed partial class SalesView : View
                 $"{Money(total)} tutarını POS cihazından çekin. Ödeme onaylandıktan sonra satışı tamamlayın.", "Ödeme alındı");
             if (Present(confirm) != DialogResult.OK) return;
         }
-        Complete(payment, received);
+        Complete(payment, received, customer, customerName);
     }
 
-    public long Complete(string payment, decimal? received)
+    public long Complete(string payment, decimal? received, int? customer = null, string customerName = "")
     {
         decimal total = Total;
-        long id = Market.Sell(cart, payment, received);
+        long id = Market.Sell(cart, payment, received, Discount, customer);
         cart.Clear();
+        discountValue = 0;
+        lastSale = id;
         Reload();
-        banner.Display($"Satış #{id} tamamlandı",
-            payment == Market.Cash
-                ? received > total ? $"Para üstü: {Money(received.Value - total)}" : "Para üstü yok"
-                : $"Kartla {Money(total)} tahsil edildi");
+        if (payment == Market.Credit && customer is { } holder)
+            banner.Display($"Satış #{id} · {customerName} hesabına yazıldı", $"Güncel borç: {Money(Market.Balance(holder))}");
+        else
+            banner.Display($"Satış #{id} tamamlandı",
+                payment == Market.Cash
+                    ? received > total ? $"Para üstü: {Money(received.Value - total)}" : "Para üstü yok"
+                    : $"Kartla {Money(total)} tahsil edildi");
         Shell.RefreshToday();
         search.Box.Focus();
         return id;
@@ -385,6 +529,9 @@ internal sealed partial class SalesView : View
         {
             case Keys.F2:
                 Shell.Run(() => Pay(Market.Cash));
+                return true;
+            case Keys.F4:
+                Shell.Run(() => Pay(Market.Credit));
                 return true;
             case Keys.F3:
                 Shell.Run(() => Pay(Market.Card));

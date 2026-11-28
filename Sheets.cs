@@ -260,27 +260,27 @@ internal static class Sheets
 
 internal static class ProductSheet
 {
-    public static readonly string[] Headers = ["Ürün adı", "Barkod", "Satış fiyatı", "Stok"];
+    public static readonly string[] Headers = ["Ürün adı", "Barkod", "Satış fiyatı", "Stok", "Alış fiyatı"];
 
     public static void Template(string path, IReadOnlyList<Product> products)
     {
         IEnumerable<object?[]> rows = products.Count > 0
-            ? products.Select(p => new object?[] { p.Name, p.Barcode.Length > 0 ? p.Barcode : null, p.Price, p.Stock })
+            ? products.Select(p => new object?[] { p.Name, p.Barcode.Length > 0 ? p.Barcode : null, p.Price, p.Stock, p.Cost })
             :
             [
-                ["Ekmek", null, 10m, 50],
-                ["Süt 1 L", "8690000000011", 32.5m, 24],
-                ["Kola 1 L", "8690000000165", 49.9m, 12]
+                ["Ekmek", null, 10m, 50, 7.5m],
+                ["Süt 1 L", "8690000000011", 32.5m, 24, 26m],
+                ["Kola 1 L", "8690000000165", 49.9m, 12, null]
             ];
-        Sheets.Write(path, "Ürünler", Headers, rows, [38, 20, 14, 10], 1);
+        Sheets.Write(path, "Ürünler", Headers, rows, [38, 20, 14, 10, 14], 1);
     }
 
-    private static int? Find(string[] headers, params string[] names)
+    private static int? Find(string[] headers, int? skip, params string[] names)
     {
         for (int i = 0; i < headers.Length; i++)
-            if (names.Any(name => headers[i] == name)) return i;
+            if (i != skip && names.Any(name => headers[i] == name)) return i;
         for (int i = 0; i < headers.Length; i++)
-            if (names.Any(name => name.Length >= 4 && headers[i].Contains(name, StringComparison.Ordinal))) return i;
+            if (i != skip && names.Any(name => name.Length >= 4 && headers[i].Contains(name, StringComparison.Ordinal))) return i;
         return null;
     }
 
@@ -323,10 +323,11 @@ internal static class ProductSheet
         var start = sheet.FindIndex(row => row.Cells.Any(cell => cell.Text.Trim().Length > 0));
         if (start < 0) throw new InvalidDataException("Dosya boş görünüyor.");
         var headers = sheet[start].Cells.Select(cell => Market.Fold(cell.Text)).ToArray();
-        int? name = Find(headers, "urun adi", "urun", "ad", "adi", "isim", "urun ismi", "name", "product");
-        int? code = Find(headers, "barkod", "barkod no", "barcode", "ean");
-        int? price = Find(headers, "satis fiyati", "fiyat", "fiyati", "price", "tutar");
-        int? stock = Find(headers, "stok", "adet", "miktar", "stock", "quantity");
+        int? name = Find(headers, null, "urun adi", "urun", "ad", "adi", "isim", "urun ismi", "name", "product");
+        int? code = Find(headers, null, "barkod", "barkod no", "barcode", "ean");
+        int? cost = Find(headers, null, "alis fiyati", "alis", "maliyet", "cost");
+        int? price = Find(headers, cost, "satis fiyati", "fiyat", "fiyati", "price", "tutar");
+        int? stock = Find(headers, null, "stok", "adet", "miktar", "stock", "quantity");
         if (name is null || price is null)
             throw new InvalidDataException("İlk satırda \"Ürün adı\" ve \"Satış fiyatı\" başlıkları bulunamadı. Şablonu indirip kullanın.");
         List<ImportRow> rows = [];
@@ -344,8 +345,48 @@ internal static class ProductSheet
             if (At(price).Text.Trim().Length == 0) { errors.Add(Error("Satış fiyatı boş")); continue; }
             if (!Price(At(price), out var amount)) { errors.Add(Error("Satış fiyatı geçersiz")); continue; }
             if (!Stock(At(stock), out var count)) { errors.Add(Error("Stok geçersiz")); continue; }
-            rows.Add(new(line, nameText, barcode, amount, count));
+            decimal? buy = null;
+            if (At(cost).Text.Trim().Length > 0)
+            {
+                if (!Price(At(cost), out var parsed)) { errors.Add(Error("Alış fiyatı geçersiz")); continue; }
+                buy = parsed;
+            }
+            rows.Add(new(line, nameText, barcode, amount, count, buy));
         }
         return (rows, errors);
+    }
+}
+
+internal record OrderLine(Product Product, long Sold, double Daily, double? DaysLeft, int Suggested);
+
+internal static class OrderPlan
+{
+    public static List<OrderLine> Build(IEnumerable<ProductStat> stats, int days = 30, int cover = 14)
+    {
+        List<OrderLine> lines = [];
+        foreach (var stat in stats)
+        {
+            var product = stat.Product;
+            double daily = stat.Quantity / (double)days;
+            double? left = daily > 0 ? product.Stock / daily : null;
+            if (product.Stock > Theme.LowStock && left is not <= 7) continue;
+            int target = Math.Max((int)Math.Ceiling(daily * cover), Theme.LowStock * 2);
+            int suggested = Math.Max(0, target - product.Stock);
+            if (suggested > 0) lines.Add(new(product, stat.Quantity, daily, left, suggested));
+        }
+        return lines.OrderBy(line => line.Product.Stock == 0 ? -1 : line.DaysLeft ?? double.MaxValue)
+                    .ThenBy(line => line.Product.Name, StringComparer.Create(Theme.Turkish, true)).ToList();
+    }
+
+    public static void Write(string path, IReadOnlyList<OrderLine> lines)
+    {
+        string[] headers = ["Ürün", "Barkod", "Mevcut stok", "Son 30 gün satış", "Günlük ortalama", "Tahmini bitiş (gün)", "Önerilen sipariş", "Alış fiyatı", "Tahmini tutar"];
+        var rows = lines.Select(line => new object?[]
+        {
+            line.Product.Name, line.Product.Barcode.Length > 0 ? line.Product.Barcode : null, line.Product.Stock, line.Sold,
+            Math.Round(line.Daily, 1), line.DaysLeft is { } left ? Math.Round(left, 1) : null, line.Suggested,
+            line.Product.Cost, line.Product.Cost is { } cost ? cost * line.Suggested : null
+        });
+        Sheets.Write(path, "Sipariş", headers, rows, [34, 18, 12, 16, 15, 18, 16, 13, 14], 1);
     }
 }

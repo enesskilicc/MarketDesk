@@ -20,11 +20,12 @@ internal sealed class DayEndsView : View
         export.Click += (_, _) => Shell.Run(Export);
         var tiles = Tiles.Row(last, month, average, best);
         grid.Add("Tarih", 150);
-        grid.Add("Satış", 0, 90, DataGridViewContentAlignment.MiddleRight);
-        grid.Add("İptal", 0, 80, DataGridViewContentAlignment.MiddleRight);
-        grid.Add("Nakit", 0, 140, DataGridViewContentAlignment.MiddleRight);
-        grid.Add("Kart / POS", 0, 140, DataGridViewContentAlignment.MiddleRight);
-        grid.Add("Toplam", 0, 150, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Satış", 0, 80, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Nakit", 0, 130, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Kart / POS", 0, 130, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Veresiye", 0, 120, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Toplam", 0, 140, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Brüt kâr", 0, 120, DataGridViewContentAlignment.MiddleRight);
         grid.Add("Alındı", 0, 200, DataGridViewContentAlignment.MiddleRight);
         grid.EmptyGlyph = Glyphs.Receipt;
         grid.EmptyText = "Henüz gün sonu yok\nİlk gün sonu bu gece 00:00'da otomatik alınacak.";
@@ -90,10 +91,11 @@ internal sealed class DayEndsView : View
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
         };
         if (dialog.ShowDialog(Shell) != DialogResult.OK) return;
-        var text = new StringBuilder("Tarih;Satış;İptal;Satılan ürün;Nakit;Kart / POS;Toplam;Alınma zamanı\r\n");
+        string A(decimal value) => value.ToString("0.00", Turkish);
+        var text = new StringBuilder("Tarih;Satış;İptal;Satılan ürün;Nakit;Kart / POS;Veresiye;İndirim;Toplam;Veresiye tahsilatı;Kasadaki nakit;Brüt kâr;Alınma zamanı\r\n");
         foreach (var d in days)
-            text.Append($"{d.Day:dd.MM.yyyy};{d.Sales};{d.Cancelled};{d.Items};{d.Cash.ToString("0.00", Turkish)};" +
-                        $"{d.Card.ToString("0.00", Turkish)};{d.Total.ToString("0.00", Turkish)};{Local(d.ClosedAt):dd.MM.yyyy HH:mm}\r\n");
+            text.Append($"{d.Day:dd.MM.yyyy};{d.Sales};{d.Cancelled};{d.Items};{A(d.Cash)};{A(d.Card)};{A(d.Credit)};{A(d.Discount)};" +
+                        $"{A(d.Total)};{A(d.Collected)};{A(d.Drawer)};{(d.Profit is { } p ? A(p) : "")};{Local(d.ClosedAt):dd.MM.yyyy HH:mm}\r\n");
         File.WriteAllText(dialog.FileName, text.ToString(), new UTF8Encoding(true));
         Shell.Notify($"{Path.GetFileName(dialog.FileName)} kaydedildi.");
     }
@@ -114,16 +116,19 @@ internal sealed class DayEndsView : View
                 Write(g, Theme.Count(day.Sales), Num(10.5f), empty ? Subtle : Ink, content, right);
                 return true;
             case 2:
-                Write(g, day.Cancelled == 0 ? "—" : Theme.Count(day.Cancelled), Num(10.5f), day.Cancelled == 0 ? Subtle : Danger, content, right);
-                return true;
-            case 3:
                 Write(g, Money(day.Cash), Num(10.5f), empty ? Subtle : Theme.Text, content, right);
                 return true;
-            case 4:
+            case 3:
                 Write(g, Money(day.Card), Num(10.5f), empty ? Subtle : Theme.Text, content, right);
+                return true;
+            case 4:
+                Write(g, day.Credit == 0 ? "—" : Money(day.Credit), Num(10.5f), day.Credit == 0 ? Subtle : Danger, content, right);
                 return true;
             case 5:
                 Write(g, Money(day.Total), Head(10.5f), empty ? Subtle : Ink, content, right);
+                return true;
+            case 6:
+                Write(g, day.Profit is { } gain ? Money(gain) : "—", Num(10.5f), day.Profit is null ? Subtle : Success, content, right);
                 return true;
             default:
                 if (day.Late) SmoothGrid.Pill(g, content, $"Açılışta · {Local(day.ClosedAt):d MMM HH:mm}", Warning, WarningSoft, TextFormatFlags.Right);
@@ -138,7 +143,7 @@ internal sealed class DayEndDialog : Dialog
     public DayEndDialog(Market market, DayEnd day)
         : base($"Gün sonu · {day.Day.ToString("d MMMM yyyy", Turkish)}",
                day.Day.ToString("dddd", Turkish) + "  ·  " +
-               (day.Late ? $"Uygulama kapalı olduğu için {Local(day.ClosedAt).ToString("d MMMM HH:mm", Turkish)} açılışında alındı" : "00:00'da otomatik alındı"), 560)
+               (day.Late ? $"Uygulama kapalı olduğu için {Local(day.ClosedAt).ToString("d MMMM HH:mm", Turkish)} açılışında alındı" : "00:00'da otomatik alındı"), 960)
     {
         string Span() => day.FirstSale is { } first && day.LastSale is { } lastSale
             ? $"{Local(first):HH:mm} – {Local(lastSale):HH:mm}" : "—";
@@ -151,17 +156,27 @@ internal sealed class DayEndDialog : Dialog
             null,
             ("Nakit", Money(day.Cash), false),
             ("Kart / POS", Money(day.Card), false),
+            ("Veresiye", Money(day.Credit), false),
+            ("Verilen indirim", Money(day.Discount), false),
             ("Ortalama sepet", Money(day.Average), false),
             null,
-            ("TOPLAM", Money(day.Total), true)
+            ("TOPLAM CİRO", Money(day.Total), true),
+            null,
+            ("Veresiye tahsilatı", Money(day.Collected), false),
+            ("Kasadaki nakit", Money(day.Drawer), false),
+            ("Brüt kâr", day.Profit is { } gain ? Money(gain) : "Alış fiyatı yok", false)
         ];
-        int line = S(30), height = S(36) + lines.Sum(item => item is null ? S(18) : item.Value.Strong ? S(44) : line);
-        var receipt = new Panel { Width = ContentWidth, Height = height, Margin = new(0, 0, 0, S(16)) };
+        int line = S(28), height = S(36) + lines.Sum(item => item is null ? S(16) : item.Value.Strong ? S(42) : line);
+        var body = new Panel { Width = ContentWidth, Height = height, Margin = new(0, 0, 0, S(8)) };
+        var receipt = new Panel { Dock = DockStyle.Left, Width = S(400) };
+        var side = new Panel { Dock = DockStyle.Fill, Padding = new(S(24), 0, 0, 0) };
+        body.Controls.Add(side);
+        body.Controls.Add(receipt);
         receipt.Paint += (_, e) =>
         {
             var g = e.Graphics;
             g.Clear(Surface);
-            var paper = new Rectangle(S(40), 0, receipt.Width - S(80), receipt.Height);
+            var paper = new Rectangle(0, 0, receipt.Width, receipt.Height);
             using (var brush = new SolidBrush(Hex(0xFBF6EC))) g.FillRectangle(brush, paper);
             Kit.Zigzag(g, paper.Left, paper.Right, 0, Line);
             Kit.Zigzag(g, paper.Left, paper.Right, paper.Bottom - S(5), Line);
@@ -171,40 +186,39 @@ internal sealed class DayEndDialog : Dialog
                 if (item is null)
                 {
                     using var pen = new Pen(Line) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash };
-                    g.DrawLine(pen, paper.Left + S(20), y + S(9), paper.Right - S(20), y + S(9));
-                    y += S(18);
+                    g.DrawLine(pen, paper.Left + S(20), y + S(8), paper.Right - S(20), y + S(8));
+                    y += S(16);
                     continue;
                 }
                 var (label, value, strong) = item.Value;
-                int h = strong ? S(44) : line;
+                int h = strong ? S(42) : line;
                 var row = new Rectangle(paper.Left + S(24), y, paper.Width - S(48), h);
                 Write(g, label, strong ? Head(12) : Body(10), strong ? Ink : Theme.Text, row);
                 Write(g, value, strong ? Head(17) : Num(10.5f), Ink, row, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 y += h;
             }
         };
-        Stack.Controls.Add(receipt);
+        Stack.Controls.Add(body);
         var items = market.DayEndItems(day.Day);
-        if (items.Count > 0)
+        var caption = Ui.Label("ÜRÜN SATIŞLARI", Head(9.5f), Muted);
+        caption.Dock = DockStyle.Top;
+        caption.Padding = new(0, 0, 0, S(6));
+        var grid = new SmoothGrid { Passive = true, EmptyText = "Bu gün satış yok" };
+        grid.Add("Ürün", 160);
+        grid.Add("Adet", 0, 80, DataGridViewContentAlignment.MiddleRight);
+        grid.Add("Tutar", 0, 120, DataGridViewContentAlignment.MiddleRight);
+        grid.RowTemplate.Height = S(36);
+        grid.CellValueNeeded += (_, e) =>
         {
-            var caption = Ui.Label("ÜRÜN SATIŞLARI", Head(9.5f), Muted);
-            caption.Margin = new(0, 0, 0, S(6));
-            Stack.Controls.Add(caption);
-            var grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Margin = new(0, 0, 0, S(8)), Passive = true };
-            grid.Add("Ürün", 160);
-            grid.Add("Adet", 0, 90, DataGridViewContentAlignment.MiddleRight);
-            grid.Add("Tutar", 0, 130, DataGridViewContentAlignment.MiddleRight);
-            grid.RowTemplate.Height = S(38);
-            grid.CellValueNeeded += (_, e) =>
-            {
-                var item = items[e.RowIndex];
-                e.Value = e.ColumnIndex switch { 0 => item.Name, 1 => Theme.Count(item.Quantity), _ => Money(item.Revenue) };
-            };
-            grid.Height = grid.ColumnHeadersHeight + grid.RowTemplate.Height * Math.Min(items.Count, 7) + 2;
-            grid.Reload(items.Count);
-            grid.ClearSelection();
-            Stack.Controls.Add(grid);
-        }
+            var item = items[e.RowIndex];
+            e.Value = e.ColumnIndex switch { 0 => item.Name, 1 => Theme.Count(item.Quantity), _ => Money(item.Revenue) };
+        };
+        Kit.Compose(side, caption, grid);
+        grid.Reload(items.Count);
+        grid.ClearSelection();
+        var print = new RoundButton("Yazdır", Tone.Outline, Glyphs.Print) { Tall = S(42), Margin = new(S(10), 0, 0, 0), Focusable = false };
+        print.Click += (_, _) => Receipts.Print(this, $"Gün sonu {day.Day:dd.MM.yyyy}", Receipts.DayEnd(day, items));
+        Footer.Controls.Add(print);
         Dismiss("Kapat");
     }
 }

@@ -221,4 +221,8 @@ internal static class Glyphs
     public const string Pie = "";
     public const string Clock = "";
     public const string List = "";
+    public const string Print = "";
+    public const string People = "";
+    public const string Pause = "";
+    public const string Percent = "%";
 }

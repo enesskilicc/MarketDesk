@@ -17,7 +17,10 @@ Windows için sade market kasası: barkodla satış, nakit/kart tahsilat, stok t
 - **Kart / POS** ödemesinde POS cihazından çekim sonrası tek tıkla onay.
 - Kayıtlı olmayan bir barkod okutulursa ürün hemen tanımlanıp sepete eklenir.
 - Stok yetersizse satıştan çıkmadan stok girişi yapılabilir.
-- Satış tamamlanınca satış numarası ve para üstü sepetin altında görünür.
+- Satış tamamlanınca satış numarası ve para üstü sepetin altında görünür; **Son fişi yazdır** ile bilgi fişi basılabilir.
+- **İndirim**: Sepete tutar (₺) ya da yüzde (%5, %10…) olarak indirim uygulanır.
+- **Beklet**: Parası eksik müşterinin sepeti bekletilir, sıradaki müşteriye satış yapılır; bekleyen sepete tek tıkla dönülür.
+- **Veresiye** (F4): Satış seçilen müşterinin hesabına borç olarak yazılır; yeni müşteri bu ekrandan da eklenebilir.
 
 **Ürünler ve Stok**
 - Ürün çeşidi, stok değeri, azalan ve tükenen ürün özet kartları (kartlara tıklayınca liste filtrelenir).
@@ -26,15 +29,22 @@ Windows için sade market kasası: barkodla satış, nakit/kart tahsilat, stok t
 - Stok girişleri ve sayımlar ayrı tablolarda iz kaydı olarak tutulur.
 - **Excel'den yükle**: `.xlsx` veya `.csv` dosyasıyla toplu ürün ekleme/güncelleme. Sütunlar: *Ürün adı* ve *Satış fiyatı* zorunlu, *Barkod* ve *Stok* isteğe bağlı. Barkodu (barkod yoksa adı) aynı olan ürünler güncellenir, diğerleri yeni ürün olur. Yüklemeden önce önizleme yeni / güncellenecek / değişmeyen / hatalı satırları gösterir; hatalı satırlar atlanır. Mevcut ürünlerin stoğu yalnızca istenirse (sayım olarak) değiştirilir.
 - Aynı pencereden mevcut ürün listesi (veya boş şablon) Excel dosyası olarak indirilebilir; düzenleyip geri yüklemek toplu fiyat güncellemenin en kolay yoludur.
+- İsteğe bağlı **alış fiyatı**: Girilirse ürün formunda birim kâr ve marj, raporlarda brüt kâr gösterilir. Satış anındaki alış fiyatı satış kaydına işlenir; sonradan değişse de geçmiş kâr bozulmaz.
+- **Sipariş listesi**: Azalan, tükenen ve son 30 günün satış hızına göre 7 gün içinde bitecek ürünler, 14 günlük önerilen sipariş adediyle Excel dosyasına aktarılır.
+
+**Veresiye defteri**
+- Müşteri listesi, toplam alacak, borçlu müşteri sayısı, bu ayki veresiye satış ve tahsilatlar.
+- Müşteriye çift tıklayınca hesap dökümü (borç, ödeme, bakiye) açılır; yazdırılabilir.
+- **Tahsilat al**: Nakit veya kartla tam ya da kısmi ödeme. İptal edilen veresiye satışı müşterinin borcundan düşer.
 
 **Raporlar** (yan menüde üç alt bölüm)
 - *Satış raporu*: Bugün, Dün, Bu hafta, Bu ay, Geçen ay.
-- Toplam ciro (önceki döneme göre değişimle), nakit ve kart payı, ortalama sepet.
+- Toplam ciro (önceki döneme göre değişimle), brüt kâr ve marj, nakit, kart ve veresiye payları.
 - Saatlik / günlük satış grafiği.
 - En çok satanlar ve satış geçmişi. Satışa çift tıklayınca fiş ayrıntısı açılır; buradan satış iptal edilebilir, ürünler stoğa geri eklenir.
 - Excel ile açılabilen CSV dışa aktarma.
-- *İstatistikler* (son 7 / 30 / 90 gün, bu yıl): günlük ortalama ciro, en iyi gün, sepet başına ürün, iptal oranı, en çok satanlar, en çok ciro getirenler, saatlere ve haftanın günlerine göre satış, satış hızına göre yakında tükenecek ürünler, hiç satılmayan ürünler.
-- *Gün sonları*: Her gece 00:00'da günün gün sonu (Z raporu benzeri özet: satış/iptal adedi, satılan ürün, nakit, kart, toplam, ürün bazında satışlar) otomatik alınır. Uygulama gece kapalıysa ilk açılışta eksik günlerin hepsi tamamlanır. Kayda çift tıklayınca fiş görünümü açılır; liste CSV olarak dışa aktarılabilir.
+- *İstatistikler* (son 7 / 30 / 90 gün, bu yıl): günlük ortalama ciro, en iyi gün, brüt kâr, sepet başına ürün, iptal oranı, en çok satanlar, en çok ciro ve en çok kâr getirenler, saatlere ve haftanın günlerine göre satış, satış hızına göre yakında tükenecek ürünler, hiç satılmayan ürünler, ödeme türü dağılımı.
+- *Gün sonları*: Her gece 00:00'da günün gün sonu (Z raporu benzeri özet: satış/iptal adedi, satılan ürün, nakit, kart, veresiye, indirim, toplam, veresiye tahsilatı, kasadaki nakit, brüt kâr, ürün bazında satışlar) otomatik alınır. Uygulama gece kapalıysa ilk açılışta eksik günlerin hepsi tamamlanır. Kayda çift tıklayınca fiş görünümü açılır ve 80 mm fiş yazıcısına ya da normal yazıcıya basılabilir; liste CSV olarak dışa aktarılabilir. Yazdırılan fişler bilgi fişidir, mali değeri yoktur.
 
 ### Klavye kısayolları
 
@@ -44,6 +54,7 @@ Windows için sade market kasası: barkodla satış, nakit/kart tahsilat, stok t
 | ↓ ↑ | Ürün listesinde gezin |
 | F2 | Nakit ödeme |
 | F3 | Kart / POS ödeme |
+| F4 | Veresiyeye yaz |
 | + / − | Seçili sepet satırının adedini değiştir (arama kutusu boşken) |
 | Delete | Seçili sepet satırını sil (arama kutusu boşken) |
 | Esc | Arama kutusunu temizle, diyaloğu kapat |

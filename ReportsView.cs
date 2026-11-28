@@ -12,11 +12,11 @@ internal static class Csv
 
     public static string Sales(IEnumerable<Sale> sales)
     {
-        var text = new StringBuilder("Satış no;Tarih;Saat;Ödeme;Tutar;Durum\r\n");
+        var text = new StringBuilder("Satış no;Tarih;Saat;Ödeme;Müşteri;İndirim;Tutar;Durum\r\n");
         foreach (var sale in sales)
         {
             var time = Local(sale.Time);
-            text.Append($"{sale.Id};{time:dd.MM.yyyy};{time:HH:mm};{Cell(sale.Payment)};{Amount(sale.Total)};{(sale.Cancelled ? "İptal" : "Tamamlandı")}\r\n");
+            text.Append($"{sale.Id};{time:dd.MM.yyyy};{time:HH:mm};{Cell(sale.Payment)};{Cell(sale.Customer)};{Amount(sale.Discount)};{Amount(sale.Total)};{(sale.Cancelled ? "İptal" : "Tamamlandı")}\r\n");
         }
         return text.ToString();
     }
@@ -39,7 +39,8 @@ internal sealed class ReportsView : View
     private readonly KpiTile revenue = new("Toplam ciro", Glyphs.Trend, Primary, PrimarySoft);
     private readonly KpiTile cash = new("Nakit", Glyphs.Lira, Success, SuccessSoft);
     private readonly KpiTile card = new("Kart / POS", Glyphs.Card, Charcoal, Hover);
-    private readonly KpiTile basket = new("Ortalama sepet", Glyphs.Bag, Accent, AccentSoft);
+    private readonly KpiTile credit = new("Veresiye", Glyphs.People, Danger, DangerSoft);
+    private readonly KpiTile profit = new("Brüt kâr", Glyphs.Tag, Accent, AccentSoft);
     private readonly BarChart chart = new() { Dock = DockStyle.Fill };
     private readonly CardHeader chartHeader = new("Satış grafiği");
     private readonly Card chartCard;
@@ -57,16 +58,7 @@ internal sealed class ReportsView : View
         export.Click += (_, _) => Shell.Run(Export);
         period.Changed += (_, _) => Shell.Run(Reload);
 
-        var tiles = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(112), ColumnCount = 4, RowCount = 1 };
-        for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new(SizeType.Percent, 25));
-        tiles.RowStyles.Add(new(SizeType.Percent, 100));
-        KpiTile[] all = [revenue, cash, card, basket];
-        for (int i = 0; i < all.Length; i++)
-        {
-            all[i].Dock = DockStyle.Fill;
-            all[i].Margin = new(i == 0 ? 0 : S(8), 0, i == all.Length - 1 ? 0 : S(8), 0);
-            tiles.Controls.Add(all[i], i, 0);
-        }
+        var tiles = Tiles.Row(revenue, profit, cash, card, credit);
 
         chartCard = new Card { Dock = DockStyle.Top, Height = S(280), Padding = Pad(10, 6, 18, 12) };
         Kit.Compose(chartCard, chartHeader, chart);
@@ -139,15 +131,30 @@ internal sealed class ReportsView : View
         }
         else
         {
-            revenue.Note = $"{Theme.Count(report.Count)} satış";
+            revenue.Note = $"{Theme.Count(report.Count)} satış  ·  ort. sepet {Money(report.Average)}";
             revenue.NoteColor = Muted;
         }
+        string Share(decimal part) => report.Total > 0 ? $"Ciro payı %{(part / report.Total * 100).ToString("0", Turkish)}" : "Ciro payı —";
         cash.Value = Money(report.Cash);
-        cash.Note = report.Total > 0 ? $"Ciro payı %{(report.Cash / report.Total * 100).ToString("0", Turkish)}" : "Ciro payı —";
+        cash.Note = Share(report.Cash);
         card.Value = Money(report.Card);
-        card.Note = report.Total > 0 ? $"Ciro payı %{(report.Card / report.Total * 100).ToString("0", Turkish)}" : "Ciro payı —";
-        basket.Value = Money(report.Average);
-        basket.Note = $"{Theme.Count(report.Count)} satış" + (report.CancelledCount > 0 ? $" · {Theme.Count(report.CancelledCount)} iptal" : "");
+        card.Note = Share(report.Card);
+        credit.Value = Money(report.Credit);
+        credit.Note = Share(report.Credit);
+        if (report.HasProfit)
+        {
+            profit.Value = Money(report.Profit);
+            profit.Note = report.Total > 0
+                ? $"Marj %{(report.Profit / report.Total * 100).ToString("0.#", Turkish)}" + (report.Coverage < 0.999 ? $"  ·  alış fiyatı bilinen satış %{report.Coverage * 100:0}" : "")
+                : "";
+            profit.NoteColor = report.Profit >= 0 ? Success : Danger;
+        }
+        else
+        {
+            profit.Value = "—";
+            profit.Note = "Ürünlere alış fiyatı girilince hesaplanır";
+            profit.NoteColor = Muted;
+        }
 
         bool hourly = selected is ReportPeriod.Today or ReportPeriod.Yesterday;
         chartHeader.Detail = hourly ? "Saatlik ciro" : "Günlük ciro";
@@ -295,9 +302,9 @@ internal sealed class ReportsView : View
                 Write(g, Local(sale.Time).ToString(sameDay ? "HH:mm" : "d MMM ddd, HH:mm", Turkish), Body(10), sale.Cancelled ? Subtle : Theme.Text, content);
                 return true;
             case 2:
-                var glyph = sale.Payment == Market.Cash ? Glyphs.Lira : Glyphs.Card;
+                var glyph = sale.Payment == Market.Cash ? Glyphs.Lira : sale.Payment == Market.Credit ? Glyphs.People : Glyphs.Card;
                 Theme.Glyph(g, glyph, 10, sale.Cancelled ? Subtle : Muted, new Rectangle(content.X, content.Y, S(20), content.Height));
-                Write(g, sale.Payment, Body(10), sale.Cancelled ? Subtle : Theme.Text, content with { X = content.X + S(28), Width = content.Width - S(28) });
+                Write(g, sale.Customer.Length > 0 ? $"{sale.Payment} · {sale.Customer}" : sale.Payment, Body(10), sale.Cancelled ? Subtle : Theme.Text, content with { X = content.X + S(28), Width = content.Width - S(28) });
                 return true;
             case 3:
                 if (sale.Cancelled) SmoothGrid.Pill(g, content, "İptal edildi", Danger, DangerSoft, TextFormatFlags.Left);

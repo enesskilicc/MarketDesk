@@ -60,6 +60,7 @@ internal sealed class MainWindow : Form
 
         Sales = new SalesView(this);
         Inventory = new InventoryView(this);
+        Customers = new CustomersView(this);
         Reports = new ReportsView(this);
         Stats = new StatsView(this);
         DayEnds = new DayEndsView(this);
@@ -76,6 +77,7 @@ internal sealed class MainWindow : Form
         }
         Item(Sales, "Satış", Glyphs.Cart, "nav-sales");
         Item(Inventory, "Ürünler ve Stok", Glyphs.Box, "nav-inventory");
+        Item(Customers, "Veresiye defteri", Glyphs.People, "nav-customers");
         var group = Ui.Label("RAPORLAR", Head(8.5f), NightMuted);
         group.Margin = new(S(16), S(22), 0, S(10));
         menu.Controls.Add(group);
@@ -98,7 +100,7 @@ internal sealed class MainWindow : Form
         header.Controls.Add(heading);
         header.Controls.Add(subheading);
         host = new Panel { Dock = DockStyle.Fill };
-        host.Controls.AddRange([Sales, Inventory, Reports, Stats, DayEnds]);
+        host.Controls.AddRange([Sales, Inventory, Customers, Reports, Stats, DayEnds]);
         Kit.Compose(content, header, host);
         Controls.Add(content);
         Controls.Add(sidebar);
@@ -117,6 +119,7 @@ internal sealed class MainWindow : Form
     public Market Market { get; }
     public SalesView Sales { get; }
     public InventoryView Inventory { get; }
+    public CustomersView Customers { get; }
     public ReportsView Reports { get; }
     public StatsView Stats { get; }
     public DayEndsView DayEnds { get; }

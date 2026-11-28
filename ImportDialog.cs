@@ -61,7 +61,7 @@ internal sealed class ImportDialog : Dialog
 
         summary = Ui.Label("", Head(11), Ink);
         summary.Margin = new(0, S(2), 0, S(10));
-        grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Height = S(330), Margin = new(0, 0, 0, S(12)), Name = "import-grid" };
+        grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Height = Room(S(330), S(580)), Margin = new(0, 0, 0, S(12)), Name = "import-grid" };
         grid.Add("Satır", 0, 70);
         grid.Add("Ürün", 160);
         grid.Add("Barkod", 0, 150);

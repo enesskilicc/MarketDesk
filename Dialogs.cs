@@ -92,6 +92,9 @@ internal class Dialog : Form
         ClientSize = new(ContentWidth + S(56), size.Height + S(48));
     }
 
+    protected static int Room(int preferred, int reserved) =>
+        Math.Clamp((Screen.PrimaryScreen?.WorkingArea.Height ?? 900) - reserved, Math.Min(S(160), preferred), preferred);
+
     protected void Recenter()
     {
         var anchor = Owner is { } owner ? owner.Bounds : Screen.FromControl(this).WorkingArea;
@@ -213,6 +216,20 @@ internal sealed class ProductDialog : Dialog
         var name = Field("Ürün adı", product?.Name ?? "", placeholder: "Örn. Ekmek, Süt 1 L");
         var code = Field("Barkod", product?.Barcode ?? barcode, "İsteğe bağlı. Barkod okuyucuyla okutabilirsiniz.", "Barkod yoksa boş bırakın");
         var price = Field("Satış fiyatı (₺)", product is null ? "" : product.Price.ToString("N2", Turkish), placeholder: "0,00");
+        var cost = Field("Alış fiyatı (₺)", product?.Cost is { } known ? known.ToString("N2", Turkish) : "", "", "İsteğe bağlı, kâr hesabı için");
+        cost.Margin = new(0, S(6), 0, 0);
+        var margin = Note("", Muted);
+        void UpdateMargin()
+        {
+            if (cost.Value.Trim().Length == 0) { margin.Text = "Boş bırakılabilir. Girilirse raporlarda kâr gösterilir."; margin.ForeColor = Muted; return; }
+            if (!TryMoney(price.Value, out var sell) || !TryMoney(cost.Value, out var buy)) { margin.Text = "Fiyatları kontrol edin."; margin.ForeColor = Muted; return; }
+            decimal gain = sell - buy;
+            margin.Text = $"Birim kâr: {Money(gain)}" + (sell > 0 ? $"  ·  Marj %{(gain / sell * 100).ToString("0.#", Turkish)}" : "");
+            margin.ForeColor = gain > 0 ? Success : gain == 0 ? Muted : Danger;
+        }
+        price.Box.TextChanged += (_, _) => UpdateMargin();
+        cost.Box.TextChanged += (_, _) => UpdateMargin();
+        UpdateMargin();
         var stock = product is null ? Field("Başlangıç stoku (adet)", initial.ToString(), "Rafta şu an kaç adet var?") : null;
         name.Box.MaxLength = 150;
         code.Box.MaxLength = 64;
@@ -221,9 +238,15 @@ internal sealed class ProductDialog : Dialog
         {
             if (name.Value.Trim().Length == 0) { Fail("Ürün adını yazın.", name); return false; }
             if (!TryMoney(price.Value, out var amount)) { Fail("Geçerli bir satış fiyatı girin. Örn. 12,50", price); return false; }
+            decimal? buy = null;
+            if (cost.Value.Trim().Length > 0)
+            {
+                if (!TryMoney(cost.Value, out var parsed)) { Fail("Geçerli bir alış fiyatı girin ya da boş bırakın.", cost); return false; }
+                buy = parsed;
+            }
             int opening = 0;
             if (stock is not null && !TryQuantity(stock.Value, out opening)) { Fail("Stok adedi 0 veya daha büyük bir tam sayı olmalı.", stock); return false; }
-            SavedId = market.Save(product?.Id, name.Value, code.Value, amount, opening);
+            SavedId = market.Save(product?.Id, name.Value, code.Value, amount, opening, buy);
             return true;
         });
         Dismiss();
@@ -361,6 +384,7 @@ internal sealed class SaleDialog : Dialog
     public SaleDialog(Market market, SaleDetail detail)
         : base($"Satış #{detail.Sale.Id}",
                $"{Local(detail.Sale.Time).ToString("d MMMM yyyy, HH:mm", Turkish)}  ·  {detail.Sale.Payment}" +
+               (detail.Sale.Customer.Length > 0 ? $" · {detail.Sale.Customer}" : "") +
                (detail.Sale.Cancelled ? "  ·  İptal edildi" : ""), 560)
     {
         var grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Margin = new(0, 0, 0, S(14)), Passive = true };
@@ -394,11 +418,16 @@ internal sealed class SaleDialog : Dialog
             };
             Stack.Controls.Add(row);
         }
-        Row("Toplam", Money(detail.Sale.Total), Semi(14), detail.Sale.Cancelled ? Subtle : Ink);
+        if (detail.Sale.Discount > 0)
+        {
+            Row("Ara toplam", Money(detail.Subtotal), Num(10.5f), Theme.Text);
+            Row("İndirim", "−" + Money(detail.Sale.Discount), Num(10.5f), Danger);
+        }
+        Row("Toplam", Money(detail.Sale.Total), Head(15), detail.Sale.Cancelled ? Subtle : Ink);
         if (detail.Received is { } cash)
         {
-            Row("Alınan", Money(cash), Semi(10), Theme.Text);
-            Row("Para üstü", Money(cash - detail.Sale.Total), Semi(10), Theme.Text);
+            Row("Alınan", Money(cash), Num(10.5f), Theme.Text);
+            Row("Para üstü", Money(cash - detail.Sale.Total), Num(10.5f), Theme.Text);
         }
         if (!detail.Sale.Cancelled)
         {
@@ -415,10 +444,71 @@ internal sealed class SaleDialog : Dialog
             }, Glyphs.Delete);
             AcceptButton = null;
         }
+        var print = new RoundButton("Yazdır", Tone.Outline, Glyphs.Print) { Tall = S(42), Margin = new(S(10), 0, 0, 0), Focusable = false };
+        print.Click += (_, _) => Receipts.Print(this, $"Fiş #{detail.Sale.Id}", Receipts.Sale(detail));
+        Footer.Controls.Add(print);
         Dismiss("Kapat");
     }
 
     public bool Cancelled { get; private set; }
+}
+
+internal sealed class DiscountDialog : Dialog
+{
+    public DiscountDialog(decimal subtotal, decimal value, bool percent)
+        : base("İndirim", $"Sepet tutarı {Money(subtotal)}. İndirimi tutar ya da yüzde olarak girin.", 440)
+    {
+        var mode = new Segmented("Tutar (₺)", "Yüzde (%)") { Margin = new(0, 0, 0, S(14)), Name = "discount-mode" };
+        if (percent) mode.Selected = 1;
+        Stack.Controls.Add(mode);
+        var input = Field("İndirim", value > 0 ? value.ToString(percent ? "0.##" : "N2", Turkish) : "", size: 14);
+        input.Margin = new(0, S(6), 0, S(10));
+        var quick = new FlowLayoutPanel { Width = ContentWidth, Height = S(40), WrapContents = false, Margin = new(0, 0, 0, S(12)) };
+        foreach (var rate in new[] { 5, 10, 15, 20, 25 })
+        {
+            var button = new RoundButton($"%{rate}", Tone.Outline) { Tall = S(36), Margin = new(0, 0, S(8), 0), Focusable = false, Font = Semi(9.5f) };
+            button.Click += (_, _) => { mode.Selected = 1; input.Value = rate.ToString(); input.Box.Focus(); input.Box.SelectAll(); };
+            quick.Controls.Add(button);
+        }
+        Stack.Controls.Add(quick);
+        var preview = Note("", Muted, 10.5f);
+        bool Read(out decimal amount, out decimal entered)
+        {
+            amount = 0;
+            if (!TryMoney(input.Value, out entered) || entered <= 0) return false;
+            if (mode.Selected == 1) { if (entered > 100) return false; amount = decimal.Round(subtotal * entered / 100, 2); }
+            else { if (entered > subtotal) return false; amount = entered; }
+            return true;
+        }
+        void Update()
+        {
+            if (input.Value.Trim().Length == 0) { preview.Text = "İndirim tutarını ya da yüzdesini yazın."; preview.ForeColor = Muted; return; }
+            if (!Read(out var amount, out _)) { preview.Text = mode.Selected == 1 ? "Yüzde 1 ile 100 arasında olmalı." : "İndirim sepet tutarını aşamaz."; preview.ForeColor = Danger; return; }
+            preview.Text = $"İndirim {Money(amount)}  ·  Yeni toplam {Money(subtotal - amount)}";
+            preview.ForeColor = Success;
+        }
+        input.Box.TextChanged += (_, _) => Update();
+        mode.Changed += (_, _) => Update();
+        Update();
+        Action("İndirimi uygula", Tone.Primary, () =>
+        {
+            if (!Read(out _, out var entered)) { Fail("Geçerli bir indirim girin.", input); return false; }
+            Value = entered;
+            Percent = mode.Selected == 1;
+            return true;
+        }, Glyphs.Check);
+        Dismiss();
+        if (value > 0)
+        {
+            var remove = new RoundButton("İndirimi kaldır", Tone.Ghost, Glyphs.Delete) { Tall = S(42), Margin = Padding.Empty, Focusable = false, Font = Semi(9.5f) };
+            remove.Click += (_, _) => { Value = 0; Percent = false; DialogResult = DialogResult.OK; };
+            Footer.Controls.Add(remove);
+        }
+        Shown += (_, _) => { input.Box.Focus(); input.Box.SelectAll(); };
+    }
+
+    public decimal Value { get; private set; }
+    public bool Percent { get; private set; }
 }
 
 internal sealed class ConnectionDialog : Dialog

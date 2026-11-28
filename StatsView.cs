@@ -10,6 +10,10 @@ internal sealed class StatsView : View
     private readonly KpiTile daily = new("Günlük ortalama ciro", Glyphs.Trend, Primary, PrimarySoft);
     private readonly KpiTile best = new("En iyi gün", Glyphs.Calendar, Accent, AccentSoft);
     private readonly KpiTile basket = new("Sepet başına ürün", Glyphs.Bag, Charcoal, Hover);
+    private readonly KpiTile margin = new("Brüt kâr", Glyphs.Tag, Success, SuccessSoft);
+    private readonly RankList byProfit = new() { Name = "stats-profit", BarColor = Success, EmptyText = "Alış fiyatı girilen ürün satışı yok" };
+    private readonly RankList payments = new() { Name = "stats-payments", BarColor = Charcoal };
+    private readonly CardHeader profitHeader = new("En çok kâr getirenler");
     private readonly KpiTile cancel = new("İptal oranı", Glyphs.Close, Danger, DangerSoft);
     private readonly RankList byQuantity = new() { Name = "stats-quantity" };
     private readonly RankList byRevenue = new() { Name = "stats-revenue", BarColor = Accent };
@@ -35,12 +39,15 @@ internal sealed class StatsView : View
         revenueHeader.Detail = "Tutara göre";
         runningHeader.Detail = "Mevcut stok ÷ günlük satış hızı";
         idleHeader.Detail = "Stok değerine göre";
+        profitHeader.Detail = "Satış fiyatı − alış fiyatı";
+        var paymentHeader = new CardHeader("Ödeme türleri") { Detail = "Ciro dağılımı" };
         Kit.Compose(body,
-            Tiles.Row(daily, best, basket, cancel), Ui.Gap(20),
+            Tiles.Row(daily, best, margin, basket, cancel), Ui.Gap(20),
             Pair(Section(quantityHeader, byQuantity), Section(revenueHeader, byRevenue), 420), Ui.Gap(20),
+            Pair(Section(profitHeader, byProfit), Section(runningHeader, runningOut), 420), Ui.Gap(20),
             Pair(Section(hourHeader, hours), Section(dayHeader, weekdays), 330), Ui.Gap(20),
-            Pair(Section(runningHeader, runningOut), Section(idleHeader, idle), 420));
-        body.Height = S(112 + 20 + 420 + 20 + 330 + 20 + 420) + S(8);
+            Pair(Section(idleHeader, idle), Section(paymentHeader, payments), 420));
+        body.Height = S(112 + 20 + 420 + 20 + 420 + 20 + 330 + 20 + 420) + S(8);
         var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         scroller.Controls.Add(body);
         scroller.Resize += (_, _) => body.Width = Math.Max(S(600), scroller.ClientSize.Width);
@@ -55,6 +62,8 @@ internal sealed class StatsView : View
     public RankList TopByRevenue => byRevenue;
     public RankList RunningOut => runningOut;
     public RankList Idle => idle;
+    public RankList TopByProfit => byProfit;
+    public RankList Payments => payments;
 
     private static Card Section(CardHeader header, Control content)
     {
@@ -108,6 +117,26 @@ internal sealed class StatsView : View
         cancel.Value = all == 0 ? "—" : "%" + (report.CancelledCount * 100m / all).ToString("0.0", Turkish);
         cancel.Note = $"{Theme.Count(report.CancelledCount)} iptal / {Theme.Count(all)} satış";
         cancel.NoteColor = report.CancelledCount > 0 ? Danger : Muted;
+        if (report.HasProfit)
+        {
+            margin.Value = Money(report.Profit);
+            margin.Note = report.Total > 0 ? $"Marj %{(report.Profit / report.Total * 100).ToString("0.#", Turkish)}" : "";
+            margin.NoteColor = report.Profit >= 0 ? Success : Danger;
+        }
+        else
+        {
+            margin.Value = "—";
+            margin.Note = "Alış fiyatı girilince hesaplanır";
+            margin.NoteColor = Muted;
+        }
+        var earners = stats.Where(s => s.Profit is > 0).OrderByDescending(s => s.Profit).Take(8).ToList();
+        decimal topProfit = earners.Count == 0 ? 1 : earners.Max(s => s.Profit!.Value);
+        byProfit.SetRows(earners.Select(s => (s.Product.Name,
+            $"{Money(s.Profit!.Value)}  ·  %{(s.Revenue > 0 ? s.Profit.Value / s.Revenue * 100 : 0).ToString("0", Turkish)}",
+            (double)(s.Profit.Value / topProfit))));
+        payments.SetRows(new[] { (Market.Cash, report.Cash), (Market.Card, report.Card), (Market.Credit, report.Credit) }
+            .Where(p => report.Total > 0)
+            .Select(p => (p.Item1, $"{Money(p.Item2)}  ·  %{(p.Item2 / report.Total * 100).ToString("0", Turkish)}", (double)(p.Item2 / report.Total))));
 
         var sold = stats.Where(s => s.Quantity > 0).ToList();
         long topQuantity = sold.Count == 0 ? 1 : sold.Max(s => s.Quantity);

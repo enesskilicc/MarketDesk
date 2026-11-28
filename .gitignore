@@ -1,0 +1,7 @@
+bin/
+obj/
+publish/
+connection.txt
+.pg-test/
+.vs/
+*.csproj.user

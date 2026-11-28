@@ -1,8 +1,12 @@
 # MarketDesk
 
-Windows için sade ve modern market kasası: barkodla satış, nakit/kart tahsilat, stok takibi ve satış raporları. .NET 10 WinForms ve PostgreSQL ile çalışır.
+Windows için sade market kasası: barkodla satış, nakit/kart tahsilat, stok takibi, Excel'den ürün yükleme, otomatik gün sonu ve satış istatistikleri. .NET 10 WinForms ve PostgreSQL ile çalışır.
 
 ## Özellikler
+
+**Giriş**
+- Uygulama her açılışta kasa şifresini sorar. Şifre veritabanında PBKDF2 (SHA-256) ile özetlenmiş olarak saklanır, düz metin tutulmaz.
+- İlk açılışta şifre belirlenir; giriş ekranındaki **Şifreyi değiştir** ile değiştirilebilir.
 
 **Satış**
 - Barkodu okutun veya ürün adını yazın, Enter ile sepete eklensin. Arama Türkçe karakterlere duyarsızdır (`sut` → *Süt*).
@@ -20,13 +24,17 @@ Windows için sade ve modern market kasası: barkodla satış, nakit/kart tahsil
 - **Stok girişi** (gelen malı ekler), **Sayım** (raftaki adedi kaydeder, farkı gösterir), **Düzenle**, **Sil**.
 - Silinen ürün listeden kalkar; geçmiş satışlar ve raporlar korunur, barkodu yeni ürüne verilebilir.
 - Stok girişleri ve sayımlar ayrı tablolarda iz kaydı olarak tutulur.
+- **Excel'den yükle**: `.xlsx` veya `.csv` dosyasıyla toplu ürün ekleme/güncelleme. Sütunlar: *Ürün adı* ve *Satış fiyatı* zorunlu, *Barkod* ve *Stok* isteğe bağlı. Barkodu (barkod yoksa adı) aynı olan ürünler güncellenir, diğerleri yeni ürün olur. Yüklemeden önce önizleme yeni / güncellenecek / değişmeyen / hatalı satırları gösterir; hatalı satırlar atlanır. Mevcut ürünlerin stoğu yalnızca istenirse (sayım olarak) değiştirilir.
+- Aynı pencereden mevcut ürün listesi (veya boş şablon) Excel dosyası olarak indirilebilir; düzenleyip geri yüklemek toplu fiyat güncellemenin en kolay yoludur.
 
-**Raporlar**
-- Bugün, Dün, Bu hafta, Bu ay, Geçen ay.
+**Raporlar** (yan menüde üç alt bölüm)
+- *Satış raporu*: Bugün, Dün, Bu hafta, Bu ay, Geçen ay.
 - Toplam ciro (önceki döneme göre değişimle), nakit ve kart payı, ortalama sepet.
 - Saatlik / günlük satış grafiği.
 - En çok satanlar ve satış geçmişi. Satışa çift tıklayınca fiş ayrıntısı açılır; buradan satış iptal edilebilir, ürünler stoğa geri eklenir.
 - Excel ile açılabilen CSV dışa aktarma.
+- *İstatistikler* (son 7 / 30 / 90 gün, bu yıl): günlük ortalama ciro, en iyi gün, sepet başına ürün, iptal oranı, en çok satanlar, en çok ciro getirenler, saatlere ve haftanın günlerine göre satış, satış hızına göre yakında tükenecek ürünler, hiç satılmayan ürünler.
+- *Gün sonları*: Her gece 00:00'da günün gün sonu (Z raporu benzeri özet: satış/iptal adedi, satılan ürün, nakit, kart, toplam, ürün bazında satışlar) otomatik alınır. Uygulama gece kapalıysa ilk açılışta eksik günlerin hepsi tamamlanır. Kayda çift tıklayınca fiş görünümü açılır; liste CSV olarak dışa aktarılabilir.
 
 ### Klavye kısayolları
 
@@ -46,7 +54,8 @@ Windows için sade ve modern market kasası: barkodla satış, nakit/kart tahsil
 
 1. Windows'a .NET 10 Desktop Runtime ve PostgreSQL kurun. Kaynak koddan çalıştırmak için .NET 10 SDK gerekir.
 2. MarketDesk'i açın. İlk açılışta bağlantı penceresi gelir; sunucu, port, veritabanı, kullanıcı ve şifreyi girin. Veritabanı yoksa (kullanıcının yetkisi varsa) otomatik oluşturulur, tablolar ilk açılışta kurulur ve eski sürüm veritabanları otomatik güncellenir.
-3. Bağlantı `%LOCALAPPDATA%\MarketDesk\connection.txt` dosyasına kaydedilir. Sonradan değiştirmek için sol alttaki **Bağlantı ayarları**'nı kullanın.
+3. Bağlantı `%LOCALAPPDATA%\MarketDesk\connection.txt` dosyasına kaydedilir. Değiştirmek için bu dosyayı silin; uygulama bir sonraki açılışta bağlantı penceresini tekrar gösterir. Veritabanına ulaşılamazsa pencere kendiliğinden açılır.
+4. Ardından kasa şifresini belirleyin. Şifre unutulursa veritabanında `DELETE FROM settings WHERE key = 'password';` çalıştırın; bir sonraki açılışta yeni şifre sorulur.
 
 İsterseniz bağlantıyı ortam değişkeniyle de verebilirsiniz (bu, kayıtlı ayardan önceliklidir). MarketDesk.exe yanındaki `connection.txt` dosyası da desteklenir. Bu dosyaları Git'e eklemeyin.
 

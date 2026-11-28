@@ -120,8 +120,12 @@ internal static class Program
                 continue;
             }
             using (source)
-            using (var window = new MainWindow(market))
+            {
+                using (Form gate = market.HasPassword() ? new LoginDialog(market) : new PasswordDialog(market, false))
+                    if (gate.ShowDialog() != DialogResult.OK) return;
+                using var window = new MainWindow(market);
                 Application.Run(window);
+            }
             return;
         }
     }

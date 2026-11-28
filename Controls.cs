@@ -1,10 +1,10 @@
-﻿using System.Drawing.Drawing2D;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using static MarketDesk.Theme;
 
 namespace MarketDesk;
 
-internal enum Tone { Primary, Secondary, Success, Danger, DangerSoft, Ghost, Outline, Nav }
+internal enum Tone { Primary, Secondary, Success, Danger, DangerSoft, Ghost, Outline, Nav, Dark, Accent }
 
 internal static class Native
 {
@@ -71,8 +71,9 @@ internal class RoundButton : Button
     public string Glyph { get; set; }
     public string Shortcut { get; set; }
     public float GlyphSize { get; set; } = 11;
-    public int Radius { get; set; } = S(10);
+    public int Radius { get; set; } = S(6);
     public int Tall { get; set; }
+    public int Indent { get; set; } = S(14);
     public bool AlignLeft { get; set; }
     public Tone Tone { get => tone; set { tone = value; Invalidate(); } }
     public bool Selected { get => selected; set { selected = value; Invalidate(); } }
@@ -80,6 +81,11 @@ internal class RoundButton : Button
     public bool Focusable
     {
         set { SetStyle(ControlStyles.Selectable, value); TabStop = value; }
+    }
+
+    public new void PerformClick()
+    {
+        if (Enabled && Visible) OnClick(EventArgs.Empty);
     }
 
     public override Size GetPreferredSize(Size proposedSize)
@@ -106,14 +112,16 @@ internal class RoundButton : Button
         Color Shade(Color normal, Color hot) => down ? Ui.Mix(hot, Color.Black, 0.12f) : hover ? hot : normal;
         return tone switch
         {
-            Tone.Primary => (Shade(Primary, PrimaryDark), Color.White, null),
-            Tone.Success => (Shade(Success, SuccessDark), Color.White, null),
-            Tone.Danger => (Shade(Danger, DangerDark), Color.White, null),
-            Tone.DangerSoft => (Shade(DangerSoft, Hex(0xFDE1E1)), Danger, null),
+            Tone.Primary => (Shade(Primary, PrimaryDark), Surface, null),
+            Tone.Success => (Shade(Success, SuccessDark), Surface, null),
+            Tone.Danger => (Shade(Danger, DangerDark), Surface, null),
+            Tone.Dark => (Shade(Charcoal, Hex(0x3D3730)), Surface, null),
+            Tone.Accent => (Shade(Accent, AccentDark), Ink, null),
+            Tone.DangerSoft => (Shade(DangerSoft, Hex(0xF6D9D4)), Danger, null),
             Tone.Ghost => (down ? Pressed : hover ? Hover : behind, Theme.Text, null),
             Tone.Outline => (down ? Pressed : hover ? Hover : Surface, Ink, Line),
-            Tone.Nav => selected ? (PrimarySoft, Primary, null) : (down ? Pressed : hover ? Hover : behind, Theme.Text, null),
-            _ => (down ? Pressed : hover ? Hex(0xEAECF0) : Hover, Ink, null)
+            Tone.Nav => selected ? (NightSoft, Color.White, null) : (down ? NightLine : hover ? NightSoft : behind, NightText, null),
+            _ => (down ? Pressed : hover ? Hex(0xEAE3D7) : Hover, Ink, null)
         };
     }
 
@@ -123,15 +131,18 @@ internal class RoundButton : Button
         g.Clear(Ui.Behind(this));
         var (fill, fore, border) = Colors();
         Theme.Fill(g, new RectangleF(0, 0, Width, Height), Radius, fill, border);
+        if (tone == Tone.Nav && selected)
+            Theme.Fill(g, new RectangleF(0, S(10), S(3), Height - S(20)), S(1.5f), Accent);
         if (Focused && ShowFocusCues)
         {
-            using var pen = new Pen(tone is Tone.Primary or Tone.Success or Tone.Danger ? Color.FromArgb(170, Color.White) : Primary, S(2));
-            using var ring = Round(new RectangleF(S(2), S(2), Width - S(4) - 1, Height - S(4) - 1), Radius - S(2));
+            bool solid = tone is Tone.Primary or Tone.Success or Tone.Danger or Tone.Dark;
+            using var pen = new Pen(solid ? Color.FromArgb(170, Color.White) : Primary, S(2));
+            using var ring = Round(new RectangleF(S(2), S(2), Width - S(4) - 1, Height - S(4) - 1), Math.Max(1, Radius - S(2)));
             g.DrawPath(pen, ring);
         }
         var (glyph, text, chip, gap) = Parts();
         int total = glyph + text + (glyph > 0 && text > 0 ? gap : 0);
-        int x = AlignLeft ? S(14) : (Width - total - (chip > 0 ? chip + gap : 0)) / 2;
+        int x = AlignLeft ? Indent : (Width - total - (chip > 0 ? chip + gap : 0)) / 2;
         if (glyph > 0)
         {
             Theme.Glyph(g, Glyph, GlyphSize, fore, new Rectangle(x, 0, glyph, Height));
@@ -146,9 +157,9 @@ internal class RoundButton : Button
         {
             int cx = AlignLeft ? Width - chip - S(12) : x + text + gap;
             var box = new Rectangle(cx, (Height - S(22)) / 2, chip, S(22));
-            var chipFill = tone is Tone.Primary or Tone.Success or Tone.Danger ? Color.FromArgb(46, Color.White) : Color.FromArgb(18, Ink);
-            Theme.Fill(g, box, S(6), chipFill);
-            Write(g, Shortcut, Semi(8.5f), fore, box, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            var chipFill = tone is Tone.Primary or Tone.Success or Tone.Danger or Tone.Dark ? Color.FromArgb(46, Color.White) : Color.FromArgb(18, Ink);
+            Theme.Fill(g, box, S(4), chipFill);
+            Write(g, Shortcut, Num(8.5f), fore, box, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
 
@@ -170,7 +181,7 @@ internal class Card : Panel
         Padding = Pad(18);
     }
 
-    public int Radius { get; set; } = S(14);
+    public int Radius { get; set; } = S(8);
     public Color? Border { get; set; } = Line;
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -226,7 +237,7 @@ internal sealed class InputField : Panel
         g.Clear(Ui.Behind(this));
         bool focus = Box.Focused;
         var border = invalid ? Danger : focus ? Primary : Line;
-        Theme.Fill(g, new RectangleF(0, 0, Width, Height), S(10), Surface, border, focus || invalid ? S(1.6f) : 1);
+        Theme.Fill(g, new RectangleF(0, 0, Width, Height), S(6), Surface, border, focus || invalid ? S(1.6f) : 1);
         if (glyph.Length > 0)
             Theme.Glyph(g, glyph, Height > S(48) ? 13 : 11, focus ? Primary : Subtle, new Rectangle(S(4), 0, Height - S(8), Height));
         if (HintWidth > 0)
@@ -248,9 +259,9 @@ internal sealed class Segmented : Control
         this.items = items;
         AccessibleRole = AccessibleRole.PageTabList;
         AccessibleName = string.Join(", ", items);
-        Font = Semi(9.5f);
+        Font = Head(9.5f);
         Cursor = Cursors.Hand;
-        Height = S(40);
+        Height = S(38);
         Width = Slots().Sum(slot => slot.Width) + S(8);
         Margin = Padding.Empty;
     }
@@ -287,18 +298,13 @@ internal sealed class Segmented : Control
     {
         var g = e.Graphics;
         g.Clear(Ui.Behind(this));
-        Theme.Fill(g, new RectangleF(0, 0, Width, Height), S(10), Hex(0xECEEF2));
+        Theme.Fill(g, new RectangleF(0, 0, Width, Height), S(6), Hex(0xE7E1D5));
         var slots = Slots();
         for (int i = 0; i < slots.Length; i++)
         {
-            if (i == selected)
-            {
-                var shadow = slots[i];
-                shadow.Offset(0, 1);
-                Theme.Fill(g, shadow, S(8), Hex(0xDADDE3));
-                Theme.Fill(g, slots[i], S(8), Surface);
-            }
-            var color = i == selected ? Ink : i == hover ? Theme.Text : Muted;
+            if (i == selected) Theme.Fill(g, slots[i], S(4), Charcoal);
+            else if (i == hover) Theme.Fill(g, slots[i], S(4), Hex(0xDDD5C7));
+            var color = i == selected ? Surface : i == hover ? Ink : Theme.Text;
             Write(g, items[i], Font, color, slots[i], TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
@@ -347,14 +353,12 @@ internal sealed class KpiTile : Card
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        int pad = S(18), chip = S(38);
-        var circle = new Rectangle(Width - pad - chip, pad, chip, chip);
-        Theme.Fill(g, circle, S(11), AccentSoft);
-        Theme.Glyph(g, Glyph, 13, Accent, circle);
-        int textWidth = circle.Left - pad - S(8);
-        Write(g, Caption, Semi(9.5f), Muted, new Rectangle(pad, pad, textWidth, S(20)));
-        Write(g, value, Semi(17), Ink, new Rectangle(pad, pad + S(24), Width - pad * 2, S(36)));
-        Write(g, note, Body(9), NoteColor, new Rectangle(pad, Height - pad - S(18), Width - pad * 2, S(18)));
+        int pad = S(18), left = S(22);
+        Theme.Fill(g, new RectangleF(S(8), S(16), S(4), Height - S(32)), S(2), Accent);
+        Theme.Glyph(g, Glyph, 10, Subtle, new Rectangle(Width - pad - S(18), pad - S(1), S(18), S(18)));
+        Write(g, Caption.ToUpper(Turkish), Head(8.5f), Muted, new Rectangle(left, pad, Width - left - pad - S(24), S(18)));
+        Write(g, value, Head(19), Ink, new Rectangle(left - S(1), pad + S(22), Width - left - pad, S(38)));
+        Write(g, note, Body(9), NoteColor, new Rectangle(left, Height - pad - S(18), Width - left - pad, S(18)));
     }
 }
 
@@ -392,7 +396,7 @@ internal sealed class Banner : Control
         var g = e.Graphics;
         g.Clear(Ui.Behind(this));
         var box = new Rectangle(Inset.Left, Inset.Top, Width - Inset.Horizontal, Height - Inset.Vertical);
-        Theme.Fill(g, box, S(12), fill);
+        Theme.Fill(g, box, S(8), fill);
         int pad = S(14), chip = S(34), middle = box.Top + box.Height / 2;
         var circle = new Rectangle(box.Left + pad, middle - chip / 2, chip, chip);
         Theme.Fill(g, circle, chip / 2f, accent);
@@ -445,10 +449,10 @@ internal sealed class TileStrip : Control
         {
             var tile = tiles[i];
             bool hot = i == hover;
-            Theme.Fill(g, slots[i], S(12), hot ? PrimarySoft : Surface, hot ? Hex(0xC7CBFA) : Line);
+            Theme.Fill(g, slots[i], S(6), hot ? AccentSoft : Surface, hot ? Accent : Line);
             var inner = Rectangle.Inflate(slots[i], -S(14), 0);
             Write(g, tile.Title, Semi(10), Ink, new Rectangle(inner.X, slots[i].Y + S(12), inner.Width, S(22)));
-            Write(g, tile.Detail, Semi(9.5f), tile.Warn ? Danger : hot ? Primary : Muted,
+            Write(g, tile.Detail, Num(10), tile.Warn ? Danger : hot ? Ink : Muted,
                   new Rectangle(inner.X, slots[i].Bottom - S(30), inner.Width, S(20)));
         }
     }
@@ -485,6 +489,8 @@ internal sealed class BarChart : Control
         BackColor = Surface;
     }
 
+    public string EmptyText { get; set; } = "Bu dönemde satış yok";
+
     public void SetBars(IEnumerable<(string Label, string Tip, decimal Value)> data)
     {
         bars = data.ToList();
@@ -511,8 +517,8 @@ internal sealed class BarChart : Control
         decimal max = bars.Count == 0 ? 0 : bars.Max(bar => bar.Value);
         if (bars.Count == 0 || max == 0)
         {
-            g.DrawLine(Pens.Gainsboro, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
-            Write(g, "Bu dönemde satış yok", Semi(10), Subtle, plot, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var axis = new Pen(Line)) g.DrawLine(axis, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
+            Write(g, EmptyText, Semi(10), Subtle, plot, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }
         decimal step = Nice(max / 4);
@@ -521,8 +527,8 @@ internal sealed class BarChart : Control
         for (int i = 0; i <= 4; i++)
         {
             int y = plot.Bottom - (int)(plot.Height * i / 4f);
-            g.DrawLine(i == 0 ? Pens.Gainsboro : grid, plot.Left, y, plot.Right, y);
-            Write(g, Compact(step * i), Body(8.5f), Subtle, new Rectangle(0, y - S(9), plot.Left - S(10), S(18)),
+            using (var axis = new Pen(Line)) g.DrawLine(i == 0 ? axis : grid, plot.Left, y, plot.Right, y);
+            Write(g, Compact(step * i), Num(8.5f), Subtle, new Rectangle(0, y - S(9), plot.Left - S(10), S(18)),
                   TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
         }
         float slot = plot.Width / (float)bars.Count;
@@ -536,9 +542,9 @@ internal sealed class BarChart : Control
             if (bars[i].Value > 0) height = Math.Max(height, S(3));
             var rect = new RectangleF(center - width / 2, plot.Bottom - height, width, height);
             if (height > 0)
-                Theme.Fill(g, rect, Math.Min(S(5), width / 2), i == hover ? PrimaryDark : hover >= 0 ? Hex(0xA5ACF5) : Primary);
+                Theme.Fill(g, rect, Math.Min(S(3), width / 2), i == hover ? Accent : hover >= 0 ? Hex(0x9FC2AE) : Primary);
             if (i % every == 0 || i == hover)
-                Write(g, bars[i].Label, i == hover ? Semi(8.5f) : Body(8.5f), i == hover ? Ink : Muted,
+                Write(g, bars[i].Label, i == hover ? Head(8.5f) : Num(8.5f), i == hover ? Ink : Muted,
                       new Rectangle((int)(center - labelWidth / 2f), plot.Bottom + S(6), labelWidth, S(18)),
                       TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
@@ -597,10 +603,10 @@ internal sealed class SmoothGrid : DataGridView
         DefaultCellStyle.Font = Body(10);
         DefaultCellStyle.ForeColor = Ink;
         DefaultCellStyle.BackColor = Surface;
-        DefaultCellStyle.SelectionBackColor = PrimarySoft;
+        DefaultCellStyle.SelectionBackColor = Selection;
         DefaultCellStyle.SelectionForeColor = Ink;
         ColumnHeadersDefaultCellStyle.BackColor = Surface;
-        ColumnHeadersDefaultCellStyle.Font = Semi(9);
+        ColumnHeadersDefaultCellStyle.Font = Head(8.5f);
         ColumnHeadersDefaultCellStyle.ForeColor = Muted;
         ScrollBars = ScrollBars.Vertical;
         ShowCellToolTips = false;
@@ -611,6 +617,8 @@ internal sealed class SmoothGrid : DataGridView
     public event Action<int>? RowChosen;
     public Func<DataGridViewCellPaintingEventArgs, Rectangle, bool>? PaintContent;
     public string EmptyText { get; set; } = "";
+    public bool Dashed { get; set; }
+    public bool Passive { get; set; }
     public int Selected => CurrentCell?.RowIndex ?? -1;
 
     public DataGridViewTextBoxColumn Add(string header, float weight = 100, int width = 0,
@@ -715,15 +723,18 @@ internal sealed class SmoothGrid : DataGridView
             using (var brush = new SolidBrush(Surface)) g.FillRectangle(brush, bounds);
             using (var pen = new Pen(Line)) g.DrawLine(pen, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
             if (e.ColumnIndex >= 0)
-                Write(g, Columns[e.ColumnIndex].HeaderText.ToUpper(Turkish), Semi(8.5f), Muted,
+                Write(g, Columns[e.ColumnIndex].HeaderText.ToUpper(Turkish), Head(8.5f), Muted,
                       Rectangle.Inflate(bounds, -pad, 0), flags);
             e.Handled = true;
             return;
         }
-        bool selected = (e.State & DataGridViewElementStates.Selected) != 0;
-        var back = selected ? PrimarySoft : e.RowIndex == hoverRow ? Hex(0xF8F9FB) : Surface;
+        bool selected = !Passive && (e.State & DataGridViewElementStates.Selected) != 0;
+        var back = selected ? Selection : e.RowIndex == hoverRow ? RowHover : Surface;
         using (var brush = new SolidBrush(back)) g.FillRectangle(brush, bounds);
-        using (var pen = new Pen(LineSoft)) g.DrawLine(pen, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
+        using (var pen = new Pen(Dashed ? Line : LineSoft) { DashStyle = Dashed ? DashStyle.Dash : DashStyle.Solid })
+            g.DrawLine(pen, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
+        if (selected && e.ColumnIndex == 0)
+            using (var marker = new SolidBrush(Accent)) g.FillRectangle(marker, bounds.Left, bounds.Top + S(8), S(3), bounds.Height - S(16));
         var content = Rectangle.Inflate(bounds, -pad, 0);
         if (PaintContent?.Invoke(e, content) != true)
             Write(g, e.FormattedValue?.ToString() ?? "", e.CellStyle?.Font ?? Font, e.CellStyle?.ForeColor ?? Ink, content, flags);
@@ -743,7 +754,7 @@ internal sealed class SmoothGrid : DataGridView
         if (icon > 0)
         {
             var circle = new Rectangle((Width - S(52)) / 2, y, S(52), S(52));
-            Theme.Fill(g, circle, S(26), Hex(0xF1F2F5));
+            Theme.Fill(g, circle, S(26), Hex(0xEFE9DF));
             Theme.Glyph(g, EmptyGlyph, 16, Subtle, circle);
             y += icon;
         }
@@ -762,21 +773,21 @@ internal sealed class SmoothGrid : DataGridView
 
     public static void Pill(Graphics g, Rectangle content, string text, Color fore, Color back, TextFormatFlags align)
     {
-        var size = Measure(text, Semi(9));
-        int width = size.Width + S(20), height = S(26);
+        var size = Measure(text, Head(9));
+        int width = Math.Min(size.Width + S(18), content.Width), height = S(24);
         int x = (align & TextFormatFlags.Right) != 0 ? content.Right - width
               : (align & TextFormatFlags.HorizontalCenter) != 0 ? content.Left + (content.Width - width) / 2
               : content.Left;
         var box = new Rectangle(x, content.Top + (content.Height - height) / 2, width, height);
-        Theme.Fill(g, box, height / 2f, back);
-        Write(g, text, Semi(9), fore, box, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        Theme.Fill(g, box, S(4), back);
+        Write(g, text, Head(9), fore, box, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     public static void TwoLines(Graphics g, Rectangle content, string first, string second, Color secondColor)
     {
         int half = content.Height / 2;
         Write(g, first, Semi(10), Ink, new Rectangle(content.X, content.Y + half - S(20), content.Width, S(20)));
-        Write(g, second, Body(9), secondColor, new Rectangle(content.X, content.Y + half + S(1), content.Width, S(18)));
+        Write(g, second, Num(9), secondColor, new Rectangle(content.X, content.Y + half + S(1), content.Width, S(18)));
     }
 }
 
@@ -838,9 +849,9 @@ internal sealed class Toast : Form
         g.Clear(Night);
         int chip = S(26);
         var circle = new Rectangle(S(14), (Height - chip) / 2, chip, chip);
-        Theme.Fill(g, circle, chip / 2f, error ? Hex(0xF87171) : Hex(0x34D399));
+        Theme.Fill(g, circle, S(6), error ? Hex(0xE5735F) : Accent);
         Theme.Glyph(g, error ? "!" : Glyphs.Check, error ? 11 : 9, Night, circle);
-        Write(g, message, Font, Color.White, new Rectangle(circle.Right + S(12), 0, Width - circle.Right - S(26), Height));
+        Write(g, message, Font, Hex(0xF6F1E7), new Rectangle(circle.Right + S(12), 0, Width - circle.Right - S(26), Height));
     }
 
     protected override void Dispose(bool disposing)

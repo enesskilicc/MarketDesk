@@ -12,29 +12,39 @@ internal static class Theme
     public static Padding Pad(int horizontal, int vertical) => new(S(horizontal), S(vertical), S(horizontal), S(vertical));
     public static Padding Pad(int left, int top, int right, int bottom) => new(S(left), S(top), S(right), S(bottom));
 
-    public static readonly Color Canvas = Hex(0xF4F5F8);
-    public static readonly Color Surface = Color.White;
-    public static readonly Color Hover = Hex(0xF3F4F6);
-    public static readonly Color Pressed = Hex(0xE5E7EB);
-    public static readonly Color Line = Hex(0xE4E6EB);
-    public static readonly Color LineSoft = Hex(0xF0F1F4);
-    public static readonly Color Ink = Hex(0x111827);
-    public static readonly Color Text = Hex(0x374151);
-    public static readonly Color Muted = Hex(0x6B7280);
-    public static readonly Color Subtle = Hex(0x9CA3AF);
-    public static readonly Color Primary = Hex(0x4F46E5);
-    public static readonly Color PrimaryDark = Hex(0x4338CA);
-    public static readonly Color PrimarySoft = Hex(0xEEF0FF);
-    public static readonly Color PrimarySelect = Hex(0xE0E4FF);
-    public static readonly Color Success = Hex(0x059669);
-    public static readonly Color SuccessDark = Hex(0x047857);
-    public static readonly Color SuccessSoft = Hex(0xE9F9F2);
-    public static readonly Color Danger = Hex(0xDC2626);
-    public static readonly Color DangerDark = Hex(0xB91C1C);
-    public static readonly Color DangerSoft = Hex(0xFEF0F0);
-    public static readonly Color Warning = Hex(0xB45309);
-    public static readonly Color WarningSoft = Hex(0xFFF7E6);
-    public static readonly Color Night = Hex(0x1F2937);
+    public static readonly Color Canvas = Hex(0xF2EEE6);
+    public static readonly Color Surface = Hex(0xFFFDF9);
+    public static readonly Color Hover = Hex(0xF3EEE5);
+    public static readonly Color Pressed = Hex(0xE8E1D4);
+    public static readonly Color Line = Hex(0xE2DACB);
+    public static readonly Color LineSoft = Hex(0xEDE7DC);
+    public static readonly Color Ink = Hex(0x1E1B17);
+    public static readonly Color Text = Hex(0x3D3830);
+    public static readonly Color Muted = Hex(0x7A7268);
+    public static readonly Color Subtle = Hex(0xA69E93);
+    public static readonly Color Primary = Hex(0x1D6B48);
+    public static readonly Color PrimaryDark = Hex(0x15553A);
+    public static readonly Color PrimarySoft = Hex(0xE6F0E9);
+    public static readonly Color PrimarySelect = Hex(0xD4E7DA);
+    public static readonly Color Accent = Hex(0xE9A21B);
+    public static readonly Color AccentDark = Hex(0xB97C06);
+    public static readonly Color AccentSoft = Hex(0xFBF0D5);
+    public static readonly Color Success = Hex(0x1F7A4C);
+    public static readonly Color SuccessDark = Hex(0x17603B);
+    public static readonly Color SuccessSoft = Hex(0xE5F2EA);
+    public static readonly Color Danger = Hex(0xC0392B);
+    public static readonly Color DangerDark = Hex(0xA12F23);
+    public static readonly Color DangerSoft = Hex(0xFAE9E6);
+    public static readonly Color Warning = Hex(0xA86300);
+    public static readonly Color WarningSoft = Hex(0xFCEFD6);
+    public static readonly Color Night = Hex(0x1F1C18);
+    public static readonly Color NightSoft = Hex(0x2D2924);
+    public static readonly Color NightLine = Hex(0x3A352E);
+    public static readonly Color NightText = Hex(0xD9D1C3);
+    public static readonly Color NightMuted = Hex(0x958C7F);
+    public static readonly Color Charcoal = Hex(0x2B2722);
+    public static readonly Color Selection = Hex(0xFAF0D9);
+    public static readonly Color RowHover = Hex(0xF8F4EC);
 
     public static readonly CultureInfo Turkish = CultureInfo.GetCultureInfo("tr-TR");
     public static TimeZoneInfo Zone => Market.Zone;
@@ -43,6 +53,8 @@ internal static class Theme
     private static readonly string BodyFamily = Installed("Segoe UI") ? "Segoe UI" : SystemFonts.DefaultFont.FontFamily.Name;
     private static readonly string SemiFamily = Installed("Segoe UI Semibold") ? "Segoe UI Semibold" : BodyFamily;
     private static readonly string IconFamily = Installed("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
+    private static readonly string HeadFamily = Installed("Bahnschrift SemiBold") ? "Bahnschrift SemiBold" : SemiFamily;
+    private static readonly string NumFamily = Installed("Bahnschrift") ? "Bahnschrift" : BodyFamily;
     private static readonly Dictionary<(string, float, FontStyle), Font> Fonts = [];
 
     public static Color Hex(int rgb) => Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
@@ -65,6 +77,8 @@ internal static class Theme
     public static Font Bold(float size = 10) => Get(BodyFamily, size, FontStyle.Bold);
     public static Font Strike(float size = 10) => Get(BodyFamily, size, FontStyle.Strikeout);
     public static Font Icon(float size = 11) => Get(IconFamily, size);
+    public static Font Head(float size = 10) => Get(HeadFamily, size);
+    public static Font Num(float size = 10) => Get(NumFamily, size);
 
     public static string Money(decimal value) => $"{value.ToString("N2", Turkish)} ₺";
     public static string Count(long value) => value.ToString("N0", Turkish);
@@ -142,6 +156,25 @@ internal static class Theme
     public static Size Measure(string text, Font font) =>
         TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
+    public static void Mark(Graphics g, RectangleF r)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        Fill(g, r, r.Width * 0.22f, Accent);
+        float stripe = r.Width * 0.14f, left = r.X + (r.Width - stripe * 5) / 2, top = r.Y + r.Height * 0.17f, depth = r.Height * 0.17f;
+        float body = r.Y + r.Height * 0.5f, bottom = r.Y + r.Height * 0.84f, wall = Math.Max(1.5f, r.Width * 0.065f);
+        using (var pen = new Pen(Night, wall))
+            g.DrawRectangle(pen, left + stripe * 0.7f, body, stripe * 3.6f, bottom - body);
+        using (var door = new SolidBrush(Night))
+            g.FillRectangle(door, left + stripe * 2.05f, body + (bottom - body) * 0.38f, stripe * 0.9f, (bottom - body) * 0.62f + wall / 2);
+        for (int i = 0; i < 5; i++)
+        {
+            using var brush = new SolidBrush(i % 2 == 0 ? Night : Surface);
+            g.FillRectangle(brush, left + i * stripe, top, stripe + 0.5f, depth);
+            g.FillEllipse(brush, left + i * stripe, top + depth - stripe / 2, stripe, stripe);
+        }
+    }
+
     public static Icon AppIcon()
     {
         int size = 64;
@@ -149,11 +182,7 @@ internal static class Theme
         using (var g = Graphics.FromImage(bitmap))
         {
             g.Clear(Color.Transparent);
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            Fill(g, new RectangleF(2, 2, size - 4, size - 4), 16, Primary);
-            using var font = new Font(IconFamily, 26, GraphicsUnit.Pixel);
-            using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(Glyphs.Cart, font, Brushes.White, new RectangleF(0, 3, size, size), format);
+            Mark(g, new RectangleF(1, 1, size - 2, size - 2));
         }
         return System.Drawing.Icon.FromHandle(bitmap.GetHicon());
     }
@@ -185,4 +214,11 @@ internal static class Glyphs
     public const string Bag = "";
     public const string History = "";
     public const string Lira = "₺";
+    public const string Upload = "";
+    public const string Folder = "";
+    public const string Grid = "";
+    public const string Lock = "";
+    public const string Pie = "";
+    public const string Clock = "";
+    public const string List = "";
 }

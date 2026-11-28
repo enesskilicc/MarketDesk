@@ -14,12 +14,14 @@ internal sealed class InventoryView : View
     private readonly Segmented filter = new("Tümü", "Azalan", "Tükenen") { Dock = DockStyle.Left };
     private readonly SmoothGrid grid = new() { Name = "inventory-grid" };
     private readonly CardHeader header = new("Ürün listesi");
-    private readonly RoundButton receive, count, edit, remove, create;
+    private readonly RoundButton receive, count, edit, remove, create, excel;
 
     public InventoryView(MainWindow shell) : base(shell)
     {
         create = new RoundButton("Yeni ürün", Tone.Primary, Glyphs.Add) { Name = "inventory-new", Focusable = false, Margin = Padding.Empty };
         create.Click += (_, _) => Shell.Run(() => Edit(null));
+        excel = new RoundButton("Excel'den yükle", Tone.Outline, Glyphs.Upload) { Name = "inventory-excel", Focusable = false, Margin = new(0, 0, S(10), 0) };
+        excel.Click += (_, _) => Shell.Run(Import);
 
         var tiles = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(112), ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
         for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new(SizeType.Percent, 25));
@@ -69,7 +71,7 @@ internal sealed class InventoryView : View
 
     public override string Heading => "Ürünler ve Stok";
     public override string Subheading => "Ürün ekleyin, gelen malı stoğa işleyin, raf sayımlarını kaydedin.";
-    public override Control[] Actions => [create];
+    public override Control[] Actions => [excel, create];
     public IReadOnlyList<Product> Shown => shown;
     public int FilterIndex { get => filter.Selected; set => filter.Selected = value; }
 
@@ -132,7 +134,7 @@ internal sealed class InventoryView : View
         grid.Reload(shown.Count, index >= 0 ? index : shown.Count > 0 ? 0 : -1);
         header.Detail = shown.Count == products.Count ? $"{Theme.Count(products.Count)} ürün" : $"{Theme.Count(shown.Count)} / {Theme.Count(products.Count)} ürün";
         grid.EmptyText = products.Count == 0
-            ? "Henüz ürün yok\nSağ üstteki \"Yeni ürün\" ile ilk ürününüzü ekleyin."
+            ? "Henüz ürün yok\nSağ üstten \"Yeni ürün\" ile tek tek ya da \"Excel'den yükle\" ile toplu ekleyin."
             : "Bu filtreye uyan ürün yok\nAramayı veya filtreyi değiştirin.";
         UpdateTools();
     }
@@ -143,6 +145,17 @@ internal sealed class InventoryView : View
         if (Present(dialog) != DialogResult.OK) return;
         Reload(dialog.SavedId);
         Shell.Notify(product is null ? "Ürün eklendi." : "Ürün güncellendi.");
+    }
+
+    private void Import()
+    {
+        using var dialog = new ImportDialog(Market);
+        if (Present(dialog) != DialogResult.OK) return;
+        Reload();
+        List<string> parts = [];
+        if (dialog.Added > 0) parts.Add($"{Theme.Count(dialog.Added)} ürün eklendi");
+        if (dialog.Updated > 0) parts.Add($"{Theme.Count(dialog.Updated)} ürün güncellendi");
+        Shell.Notify(parts.Count > 0 ? string.Join(", ", parts) + "." : "Değişiklik yapılmadı.");
     }
 
     private void Stock(bool isCount)
@@ -194,16 +207,16 @@ internal sealed class InventoryView : View
                 Write(g, product.Name, Semi(10), Ink, content);
                 return true;
             case 1:
-                Write(g, product.Barcode.Length > 0 ? product.Barcode : "—", Body(10), product.Barcode.Length > 0 ? Theme.Text : Subtle, content);
+                Write(g, product.Barcode.Length > 0 ? product.Barcode : "—", Num(10), product.Barcode.Length > 0 ? Theme.Text : Subtle, content);
                 return true;
             case 2:
-                Write(g, Money(product.Price), Semi(10), Ink, content, right);
+                Write(g, Money(product.Price), Num(10.5f), Ink, content, right);
                 return true;
             case 3:
                 Kit.StockPill(g, content, product.Stock);
                 return true;
             default:
-                Write(g, Money(product.Price * product.Stock), Body(10), Theme.Text, content, right);
+                Write(g, Money(product.Price * product.Stock), Num(10), Theme.Text, content, right);
                 return true;
         }
     }

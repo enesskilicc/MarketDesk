@@ -18,6 +18,7 @@ internal class Dialog : Form
         ForeColor = Ink;
         Font = Body(10);
         KeyPreview = true;
+        ResizeRedraw = true;
         Text = title;
         Stack = new FlowLayoutPanel
         {
@@ -25,7 +26,7 @@ internal class Dialog : Form
             Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Surface
         };
         Controls.Add(Stack);
-        var heading = Ui.Label(title, Semi(15), Ink);
+        var heading = Ui.Label(title, Head(16), Ink);
         heading.MaximumSize = new(ContentWidth - S(44), 0);
         heading.Margin = new(0, 0, 0, S(subtitle.Length > 0 ? 4 : 16));
         Stack.Controls.Add(heading);
@@ -89,6 +90,12 @@ internal class Dialog : Form
         var size = Stack.GetPreferredSize(new Size(ContentWidth, 0));
         Stack.Size = new(ContentWidth, size.Height);
         ClientSize = new(ContentWidth + S(56), size.Height + S(48));
+    }
+
+    protected void Recenter()
+    {
+        var anchor = Owner is { } owner ? owner.Bounds : Screen.FromControl(this).WorkingArea;
+        Location = new(anchor.Left + (anchor.Width - Width) / 2, anchor.Top + Math.Max(0, (anchor.Height - Height) / 2));
     }
 
     protected void Fail(string message, params InputField[] fields)
@@ -178,7 +185,7 @@ internal class Dialog : Form
         using var scrim = new Form
         {
             FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
-            BackColor = Color.Black, Opacity = 0.32, Bounds = owner.RectangleToScreen(owner.ClientRectangle)
+            BackColor = Night, Opacity = 0.42, Bounds = owner.RectangleToScreen(owner.ClientRectangle)
         };
         scrim.Show(owner);
         var result = dialog.ShowDialog(scrim);
@@ -356,7 +363,7 @@ internal sealed class SaleDialog : Dialog
                $"{Local(detail.Sale.Time).ToString("d MMMM yyyy, HH:mm", Turkish)}  ·  {detail.Sale.Payment}" +
                (detail.Sale.Cancelled ? "  ·  İptal edildi" : ""), 560)
     {
-        var grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Margin = new(0, 0, 0, S(14)) };
+        var grid = new SmoothGrid { Dock = DockStyle.None, Width = ContentWidth, Margin = new(0, 0, 0, S(14)), Passive = true };
         grid.Add("Ürün", 160);
         grid.Add("Adet", 50, 0, DataGridViewContentAlignment.MiddleRight);
         grid.Add("Birim", 80, 0, DataGridViewContentAlignment.MiddleRight);
@@ -398,7 +405,8 @@ internal sealed class SaleDialog : Dialog
             var cancel = Action("Satışı iptal et", Tone.DangerSoft, () =>
             {
                 using var confirm = new ConfirmDialog("Satış iptal edilsin mi?",
-                    $"Satış #{detail.Sale.Id} iptal edilir, ürünler stoğa geri eklenir ve tutar raporlardan düşülür.",
+                    $"Satış #{detail.Sale.Id} iptal edilir, ürünler stoğa geri eklenir ve tutar raporlardan düşülür." +
+                    (market.DayClosed(Local(detail.Sale.Time).Date) ? " Bu günün gün sonu alınmış; gün sonu kaydı değişmez." : ""),
                     "Evet, iptal et", Tone.Danger);
                 if (Present(confirm, this) != DialogResult.OK) return false;
                 market.Cancel(detail.Sale.Id);

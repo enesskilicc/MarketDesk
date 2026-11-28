@@ -33,7 +33,7 @@ internal sealed partial class SalesView : View
         search.Box.TextChanged += (_, _) => Filter();
         search.Box.KeyDown += SearchKey;
 
-        var quickLabel = Ui.Label("SIK SATILANLAR", Semi(8.5f), Muted);
+        var quickLabel = Ui.Label("SIK SATILANLAR", Head(8.5f), Muted);
         quickLabel.Dock = DockStyle.Top;
         quickLabel.Padding = new(S(2), 0, 0, S(8));
         quick = new TileStrip { Dock = DockStyle.Top };
@@ -68,7 +68,7 @@ internal sealed partial class SalesView : View
 
         lines = new SmoothGrid
         {
-            Name = "sales-cart", ColumnHeadersVisible = false, EmptyGlyph = Glyphs.Cart,
+            Name = "sales-cart", ColumnHeadersVisible = false, EmptyGlyph = Glyphs.Cart, Dashed = true,
             EmptyText = "Sepet boş\nBarkod okutun ya da listeden ürüne çift tıklayın."
         };
         lines.Add("Ürün", 100);
@@ -90,12 +90,12 @@ internal sealed partial class SalesView : View
 
         cash = new RoundButton("Nakit", Tone.Success, Glyphs.Lira, "F2")
         {
-            AutoSize = false, Dock = DockStyle.Fill, Font = Semi(12.5f), GlyphSize = 13, Radius = S(12),
+            AutoSize = false, Dock = DockStyle.Fill, Font = Head(13), GlyphSize = 13, Radius = S(6),
             Margin = new(0, 0, S(6), 0), Focusable = false, Name = "pay-cash"
         };
-        card = new RoundButton("Kart / POS", Tone.Primary, Glyphs.Card, "F3")
+        card = new RoundButton("Kart / POS", Tone.Dark, Glyphs.Card, "F3")
         {
-            AutoSize = false, Dock = DockStyle.Fill, Font = Semi(12.5f), GlyphSize = 13, Radius = S(12),
+            AutoSize = false, Dock = DockStyle.Fill, Font = Head(13), GlyphSize = 13, Radius = S(6),
             Margin = new(S(6), 0, 0, 0), Focusable = false, Name = "pay-card"
         };
         cash.Click += (_, _) => Shell.Run(() => Pay(Market.Cash));
@@ -168,7 +168,7 @@ internal sealed partial class SalesView : View
         catalog.Reload(shown.Count, shown.Count > 0 ? 0 : -1);
         catalogHeader.Detail = query.Length == 0 ? $"{Theme.Count(products.Count)} ürün" : $"{Theme.Count(shown.Count)} sonuç";
         catalog.EmptyText = products.Count == 0
-            ? "Henüz ürün yok\nÜrünün barkodunu okutup Enter'a basın, ilk ürününüz kaydedilsin."
+            ? "Henüz ürün yok\nBarkod okutup Enter'a basın ya da Ürünler ekranından Excel ile toplu yükleyin."
             : "Eşleşen ürün yok\nBarkod kayıtlı değilse Enter'a basın, yeni ürün olarak ekleyin.";
     }
 
@@ -421,7 +421,7 @@ internal sealed partial class SalesView : View
                 SmoothGrid.TwoLines(g, content, product.Name, product.Barcode.Length > 0 ? product.Barcode : "Barkodsuz", Subtle);
                 return true;
             case 1:
-                Write(g, Money(product.Price), Semi(10.5f), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                Write(g, Money(product.Price), Num(11), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 return true;
             default:
                 Kit.StockPill(g, content, product.Stock);
@@ -465,15 +465,15 @@ internal sealed partial class SalesView : View
                 return true;
             case 1:
                 var parts = Stepper(content);
-                var knob = hover ? Hex(0xE7E9EE) : Hex(0xF1F2F5);
+                var knob = hover ? Hex(0xE6DFD2) : Hex(0xF1ECE3);
                 Theme.Fill(g, parts[0], parts[0].Width / 2f, knob);
                 Theme.Fill(g, parts[1], parts[1].Width / 2f, knob);
                 Theme.Glyph(g, Glyphs.Minus, 8.5f, Ink, parts[0]);
                 Theme.Glyph(g, Glyphs.Add, 8.5f, Ink, parts[1]);
-                Write(g, Theme.Count(line.Quantity), Semi(11.5f), Ink, parts[2], TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                Write(g, Theme.Count(line.Quantity), Head(12), Ink, parts[2], TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return true;
             case 2:
-                Write(g, Money(line.Amount), Semi(10.5f), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                Write(g, Money(line.Amount), Num(11), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 return true;
             default:
                 Theme.Glyph(g, Glyphs.Close, 9, hover ? Danger : Subtle, e.CellBounds);

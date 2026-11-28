@@ -84,17 +84,51 @@ internal static class IntegrationTest
         Check(Csv.Items([new SoldItem("A;B", 2, 3.5m)]).Contains("1;\"A;B\";2;3,50"), "CSV escaping");
         Check(Kit.Rank(new Product(1, "Süt 1 L", "", 1, 1), "sut") == 1, "Search ignores Turkish accents");
 
+        Check(!market.HasPassword(), "No password before setup");
+        ExpectFailure(() => market.SetPassword("12"), "short password");
+        market.SetPassword("1234");
+        Check(market.HasPassword() && market.CheckPassword("1234") && !market.CheckPassword("4321"), "Password check");
+        ExpectFailure(() => market.ChangePassword("0000", "5678"), "wrong current password");
+        market.ChangePassword("1234", "kasa-5678");
+        Check(market.CheckPassword("kasa-5678") && !market.CheckPassword("1234"), "Password change");
+        using (var stored = source.CreateCommand("SELECT value FROM settings WHERE key='password'"))
+            Check(stored.ExecuteScalar() is string hash && hash.StartsWith("pbkdf2-sha256$") && !hash.Contains("kasa-5678"), "Password stored as hash");
+
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Market.Zone);
+        Check(market.CloseDays(now) == 0, "Running day is not closed early");
+        Check(market.CloseDays(now.AddDays(2)) == 2, "Missed days are closed on catch-up");
+        Check(market.CloseDays(now.AddDays(2)) == 0, "Day end is taken once");
+        var dayEnds = market.DayEnds();
+        var todayEnd = dayEnds.Single(day => day.Day == now.Date);
+        var (todayStart, todayFinish) = Market.Period(ReportPeriod.Today, now);
+        var todayReport = market.Reports(todayStart, todayFinish);
+        Check(todayEnd.Total == todayReport.Total && todayEnd.Sales == todayReport.Count &&
+              todayEnd.Cancelled == todayReport.CancelledCount && todayEnd.Cash == todayReport.Cash, "Day end totals");
+        Check(dayEnds.Single(day => day.Day == now.Date.AddDays(1)).Sales == 0, "Day without sales is recorded");
+        Check(market.DayEndItems(now.Date).Sum(item => item.Revenue) == todayEnd.Total, "Day end product lines");
+        Check(market.DayClosed(now.Date) && !market.DayClosed(now.Date.AddDays(5)), "Closed day lookup");
+
+        var stats = market.ProductStats(start, end);
+        Check(stats.Count == market.Products().Count && stats.Single(s => s.Product.Id == bread).Quantity == 1 &&
+              stats.Single(s => s.Product.Id == milk2).Quantity == 0, "Product statistics");
+
         using var window = new MainWindow(market);
         window.WindowState = FormWindowState.Normal;
         window.Show();
         Application.DoEvents();
-        foreach (var name in new[] { "nav-sales", "nav-inventory", "nav-reports" })
+        Check(window.ClosedOnStart == 0, "Startup catch-up after manual close");
+        foreach (var name in new[] { "nav-sales", "nav-inventory", "nav-reports", "nav-dayends" })
         {
             var nav = Descendants(window).OfType<RoundButton>().Single(button => button.Name == name);
             nav.PerformClick();
             Application.DoEvents();
             Check(Descendants(window.Current!).OfType<DataGridView>().Any(grid => grid.Visible && grid.RowCount > 0), $"{name} renders data");
         }
+        Descendants(window).OfType<RoundButton>().Single(button => button.Name == "nav-stats").PerformClick();
+        Application.DoEvents();
+        Check(window.Current == window.Stats && window.Stats.TopByQuantity.Count > 0 && window.Stats.Idle.Count > 0,
+              $"Statistics screen ({window.Stats.TopByQuantity.Count}/{window.Stats.Idle.Count}) {window.LastMessage}");
+        Check(window.DayEnds.Days.Count == 2, "Day ends screen");
 
         window.Navigate(window.Sales);
         var sales = window.Sales;
@@ -131,12 +165,72 @@ internal static class IntegrationTest
         Application.DoEvents();
         Check(Descendants(window.Reports).OfType<SmoothGrid>().Single(grid => grid.Name == "report-history").RowCount == 3, "Sales history tab");
 
+        var folder = Path.Combine(Path.GetTempPath(), "marketdesk-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var export = Path.Combine(folder, "urunler.xlsx");
+        ProductSheet.Template(export, market.Products());
+        var exported = ProductSheet.Parse(Sheets.Read(export));
+        Check(exported.Errors.Count == 0 && exported.Rows.Count == market.Products().Count &&
+              exported.Rows.Any(row => row.Barcode == "001234" && row.Price == 14m), "Excel export round trip");
+        Check(Market.Plan(exported.Rows, market.Products(), true).All(item => item.Action == ImportAction.Same), "Unchanged list imports nothing");
+
+        var upload = Path.Combine(folder, "yukle.xlsx");
+        Sheets.Write(upload, "Sayfa1", ["Ürün", "Barkod no", "Fiyat", "Adet"],
+        [
+            ["Tam Buğday Ekmeği", "001234", 15.5m, 40],
+            ["Yeni Ürün A", "869111", 7.25m, 10],
+            ["Yeni Ürün A", "869111", 7.25m, 10],
+            [null, "123", 5m, 1],
+            ["Fiyatsız", null, null, null],
+            ["Çay 1 kg", null, "12,5", "3"],
+            ["Bozuk", null, "abc", null],
+            ["Numaralı", 8690000000999L, 3m, null]
+        ], [30, 18, 12, 8], 1);
+        var parsed = ProductSheet.Parse(Sheets.Read(upload));
+        var plan = Market.Plan(parsed.Rows, market.Products(), true);
+        Check(parsed.Errors.Count == 3 && plan.Count(item => item.Action == ImportAction.Error) == 1, "Import validation errors");
+        Check(plan.Count(item => item.Action == ImportAction.Add) == 3 && plan.Single(item => item.Action == ImportAction.Update).Line == 2,
+              "Import plan adds and updates");
+        Check(parsed.Rows.Any(row => row.Barcode == "8690000000999") && parsed.Rows.Any(row => row.Name == "Çay 1 kg" && row.Price == 12.5m),
+              "Numeric barcode and text price cells");
+        var importer = new ImportDialog(market);
+        importer.Show(window);
+        importer.LoadFile(upload);
+        Application.DoEvents();
+        Check(importer.Items.Count == 8 && importer.Items.Take(4).All(item => item.Action == ImportAction.Error), "Import preview lists errors first");
+        importer.Close();
+        importer.Dispose();
+        var valid = parsed.Rows.Where(row => plan.Any(item => item.Line == row.Line && item.Action is ImportAction.Add or ImportAction.Update)).ToList();
+        Check(market.Import(valid, false) == (3, 1), "Import result");
+        Check(ProductById(bread).Price == 15.5m && ProductById(bread).Stock == 3, "Import keeps stock when switched off");
+        Check(market.Products().Single(p => p.Name == "Yeni Ürün A").Stock == 10, "Imported product gets opening stock");
+        var restock = ProductSheet.Parse(Sheets.Read(upload)).Rows.Where(row => row.Line == 2).ToList();
+        Check(market.Import(restock, true) == (0, 1) && ProductById(bread).Stock == 40, "Import can replace stock as a count");
+        var csv = Path.Combine(folder, "liste.csv");
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        File.WriteAllText(csv, "Ürün adı;Barkod;Satış fiyatı;Stok\r\nŞeker 1 kg;869222;44,90;5\r\n\"Un; 2 kg\";;61,5;\r\n", System.Text.Encoding.GetEncoding(1254));
+        var csvRows = ProductSheet.Parse(Sheets.Read(csv)).Rows;
+        Check(csvRows.Count == 2 && csvRows[0].Name == "Şeker 1 kg" && csvRows[0].Price == 44.90m && csvRows[1].Name == "Un; 2 kg" && csvRows[1].Stock is null,
+              "Turkish CSV import");
+        Directory.Delete(folder, true);
+        if (Environment.GetEnvironmentVariable("MARKETDESK_TEST_TEMPLATE_OUT") is { Length: > 0 } templateOut)
+            ProductSheet.Template(templateOut, market.Products());
+        if (Environment.GetEnvironmentVariable("MARKETDESK_TEST_EXCEL_FILE") is { Length: > 0 } excelFile)
+        {
+            var made = ProductSheet.Parse(Sheets.Read(excelFile)).Rows;
+            Check(made.Count == 3 && made[0] == new ImportRow(2, "Şeker 1 kg", "8690000000110", 44.9m, 12) &&
+                  made[1] == new ImportRow(3, "Ayran", "000123", 15m, 30) && made[2] == new ImportRow(4, "Simit", "", 15m, null),
+                  "Workbook saved by Excel: " + string.Join(" | ", made));
+        }
+
         foreach (var dialog in new Form[]
                  {
                      new ProductDialog(market, null, "869000"), new ProductDialog(market, ProductById(bread)),
                      new StockDialog(market, ProductById(bread), false), new StockDialog(market, ProductById(bread), true),
                      new CashDialog(56m), new ConfirmDialog("Başlık", "Mesaj", "Tamam"),
-                     new SaleDialog(market, market.Detail(id)), new ConnectionDialog("Host=localhost;Database=x;Username=y")
+                     new SaleDialog(market, market.Detail(id)), new ConnectionDialog("Host=localhost;Database=x;Username=y"),
+                     new ImportDialog(market), new LoginDialog(market), new PasswordDialog(market, true), new PasswordDialog(market, false),
+                     new DayEndDialog(market, market.DayEnds().Single(day => day.Day == now.Date))
                  })
         {
             dialog.Show(window);
@@ -148,7 +242,8 @@ internal static class IntegrationTest
         window.Close();
         return "PASS: schema migrations, product CRUD and validation, barcode uniqueness and reuse, stock count and receipt audits, " +
                "cash/card checkout with change, atomic stock, stale price, cancellation with stock restore, archive, " +
-               "period boundaries, revenue comparison, ranking, CSV export, money parsing, sales/inventory/reports screens and dialogs.";
+               "period boundaries, revenue comparison, ranking, CSV export, money parsing, password hashing, Excel/CSV product import, " +
+               "automatic day ends with catch-up, statistics, all screens and dialogs.";
     }
 
     private static IEnumerable<Control> Descendants(Control parent)

@@ -38,8 +38,8 @@ internal sealed class ReportsView : View
     private readonly RoundButton export;
     private readonly KpiTile revenue = new("Toplam ciro", Glyphs.Trend, Primary, PrimarySoft);
     private readonly KpiTile cash = new("Nakit", Glyphs.Lira, Success, SuccessSoft);
-    private readonly KpiTile card = new("Kart / POS", Glyphs.Card, Hex(0x7C3AED), Hex(0xF3EEFF));
-    private readonly KpiTile basket = new("Ortalama sepet", Glyphs.Bag, Warning, WarningSoft);
+    private readonly KpiTile card = new("Kart / POS", Glyphs.Card, Charcoal, Hover);
+    private readonly KpiTile basket = new("Ortalama sepet", Glyphs.Bag, Accent, AccentSoft);
     private readonly BarChart chart = new() { Dock = DockStyle.Fill };
     private readonly CardHeader chartHeader = new("Satış grafiği");
     private readonly Card chartCard;
@@ -105,7 +105,7 @@ internal sealed class ReportsView : View
         ShowTab();
     }
 
-    public override string Heading => "Raporlar";
+    public override string Heading => "Satış raporu";
     public override string Subheading => subheading;
     public override Control[] Actions => [period, export];
     public Report Current => report;
@@ -257,8 +257,8 @@ internal sealed class ReportsView : View
         {
             case 0:
                 var badge = new Rectangle(content.X + (content.Width - S(28)) / 2, content.Y + (content.Height - S(28)) / 2, S(28), S(28));
-                Theme.Fill(g, badge, S(8), e.RowIndex < 3 ? PrimarySoft : Hex(0xF3F4F6));
-                Write(g, (e.RowIndex + 1).ToString(), Semi(9.5f), e.RowIndex < 3 ? Primary : Muted, badge,
+                Theme.Fill(g, badge, S(4), e.RowIndex < 3 ? AccentSoft : Hex(0xF1ECE3));
+                Write(g, (e.RowIndex + 1).ToString(), Head(9.5f), e.RowIndex < 3 ? AccentDark : Muted, badge,
                       TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return true;
             case 1:
@@ -268,14 +268,14 @@ internal sealed class ReportsView : View
                 long max = Math.Max(1, report.Items.Max(i => i.Quantity));
                 int label = S(84);
                 var track = new Rectangle(content.X, content.Y + content.Height / 2 - S(4), Math.Max(S(20), content.Width - label - S(12)), S(8));
-                Theme.Fill(g, track, S(4), Hex(0xF0F1F4));
+                Theme.Fill(g, track, S(4), Hex(0xEFE9DF));
                 var bar = track with { Width = Math.Max(S(8), (int)(track.Width * (item.Quantity / (double)max))) };
                 Theme.Fill(g, bar, S(4), Primary);
-                Write(g, $"{Theme.Count(item.Quantity)} adet", Semi(9.5f), Theme.Text,
+                Write(g, $"{Theme.Count(item.Quantity)} adet", Num(10), Theme.Text,
                       new Rectangle(content.Right - label, content.Y, label, content.Height), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 return true;
             default:
-                Write(g, Money(item.Revenue), Semi(10), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                Write(g, Money(item.Revenue), Num(10.5f), Ink, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 return true;
         }
     }
@@ -289,7 +289,7 @@ internal sealed class ReportsView : View
         switch (e.ColumnIndex)
         {
             case 0:
-                Write(g, $"#{sale.Id}", Semi(10), fore, content);
+                Write(g, $"#{sale.Id}", Num(10.5f), fore, content);
                 return true;
             case 1:
                 Write(g, Local(sale.Time).ToString(sameDay ? "HH:mm" : "d MMM ddd, HH:mm", Turkish), Body(10), sale.Cancelled ? Subtle : Theme.Text, content);
@@ -304,7 +304,7 @@ internal sealed class ReportsView : View
                 else SmoothGrid.Pill(g, content, "Tamamlandı", Success, SuccessSoft, TextFormatFlags.Left);
                 return true;
             default:
-                Write(g, Money(sale.Total), sale.Cancelled ? Strike(10) : Semi(10), fore, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                Write(g, Money(sale.Total), sale.Cancelled ? Strike(10) : Num(10.5f), fore, content, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 return true;
         }
     }
